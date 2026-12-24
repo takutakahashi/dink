@@ -233,12 +233,17 @@ FIFOs are rejected. The scenario additionally sends a gzip-compressed archive
 through the raw v1.53 PUT route and verifies the extracted content.
 `noOverwriteDirNonDir` and `copyUIDGID` are implemented and unit-tested; a
 separate live API probe covered the file-over-directory rejection and an
-explicit-root `copyUIDGID` conversion, while this scenario and non-root or
-name-based ownership resolution remain pending. Copying from a stopped container is an explicit
-known gap because dink's stop deletes the Pod and retains no filesystem; the
-script verifies that this path fails explicitly. Basic running-container copy
-is live-verified; the directory-contents fix is checked in but not yet
-live-verified.
+explicit-root `copyUIDGID` conversion, while this scenario does not exercise
+those flags and non-root or name-based ownership resolution remain pending.
+The scenario also issues raw
+v1.53 `HEAD`/`GET` requests: `HEAD` must return the base64
+`X-Docker-Container-Path-Stat` header, `GET` must return `application/x-tar`
+with the requested member, and both must return `409` with a not-running
+message after the container stops. Copying from a stopped container is an
+explicit known gap because dink's stop deletes the Pod and retains no
+filesystem; the script verifies that this path fails explicitly. The full
+scenario, including directory contents, existing local destinations, gzip
+upload, and export exclusions, is live-verified.
 
 ## Operator-mapped writable PVC binds
 

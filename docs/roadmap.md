@@ -46,17 +46,20 @@ Kubernetes to garbage-collect a dependent created in that window.
 
 The following Docker Engine API families remain incomplete or unsupported:
 
-- Container diff, pause/unpause, update, and streaming stats. `POST /commit`
-  is implemented for running containers with the registry image handoff; it
-  cannot commit a stopped container because no filesystem is retained.
+- Container diff, pause/unpause, and in-place update. Streaming stats is
+  implemented through the optional configured Kubernetes metrics source and
+  live-verified; `POST /commit` is implemented for running containers with the
+  registry image handoff, but cannot commit a stopped container because no
+  filesystem is retained.
 - Container archive/copy and `GET /containers/{id}/export` support running
   containers only and require `tar` in the container image. Export streams a
   `tar -C / -cf - .` archive from the owned Pod and returns an explicit 500 if
   the image has no `tar`. Stop deletes the backing Pod, so there is no retained
   stopped filesystem to copy or export. Upload rejects symlinks and hardlinks.
   The Docker `noOverwriteDirNonDir` flag and explicit-root `copyUIDGID` path are
-  live-verified on k3s; non-root and name-based ownership resolution remain
-  unit-tested only.
+  live-verified on k3s, as are the raw archive `HEAD`/`GET` response shape and
+  the stopped-container `409`; non-root and name-based ownership resolution
+  remain unit-tested only.
 - Registry search. Docker-save image export (`GET /images/get`) and
   `POST /images/{name}/push` are implemented for images with a recorded
   immutable digest; nested-repository push was live-verified on k3s.
@@ -77,5 +80,6 @@ The following Docker Engine API families remain incomplete or unsupported:
   must be declared before the owner starts.
 - Container logs after the backing Kubernetes Pod has been deleted are served
   best-effort from a bounded (2000-line / 256 KiB) timestamped tail captured on
-  `docker stop`. Post-capture termination output, and Pods lost to eviction/OOM
-  without a capture, are not recoverable. Unit-tested, not yet live-verified.
+  `docker stop`. The Docker CLI `--since`, `--tail`, and `--follow` paths for
+  that retained log are live-verified. Post-capture termination output, and
+  Pods lost to eviction/OOM without a capture, are not recoverable.

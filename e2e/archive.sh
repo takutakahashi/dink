@@ -41,6 +41,34 @@ put_container_archive() {
   esac
 }
 
+engine_request() {
+  local method="$1" path="$2" out="$3" headers="$4"
+  case "$DOCKER_HOST" in
+    unix://*)
+      curl --silent --show-error \
+        --unix-socket "${DOCKER_HOST#unix://}" \
+        -X "$method" -D "$headers" -o "$out" \
+        "http://localhost/v1.53$path"
+      ;;
+    tcp://*)
+      curl --silent --show-error \
+        -X "$method" -D "$headers" -o "$out" \
+        "http://${DOCKER_HOST#tcp://}/v1.53$path"
+      ;;
+    *)
+      fail "unsupported DOCKER_HOST for raw archive checks: $DOCKER_HOST"
+      ;;
+  esac
+}
+
+http_status() {
+  awk 'NR==1 {print $2}' "$1"
+}
+
+header_value() {
+  tr -d '\r' <"$1" | grep -i "^$2:" | head -n1 | sed 's/^[^:]*:[[:space:]]*//'
+}
+
 cleanup() {
   status=$?
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
@@ -124,6 +152,26 @@ INITIAL="$(docker exec "$CONTAINER" cat "/work/nested dir/initial file.txt")"
 [[ "$INITIAL" == initial-content ]] || fail "pre-existing container file changed during archive operations"
 pass "archive operations do not disturb other container files"
 
+# Raw v1.53 archive HEAD/GET must carry Docker's base64 PathStat header and the
+# tar stream itself while the container is running.
+RAW_PATH="/containers/$CONTAINER/archive?path=%2Fwork%2Fnested%20dir%2Fuploaded%20file%20with%20spaces.txt"
+engine_request HEAD "$RAW_PATH" "$TMP/raw-head.body" "$TMP/raw-head.headers"
+[[ "$(http_status "$TMP/raw-head.headers")" == 200 ]] || fail "raw archive HEAD returned $(http_status "$TMP/raw-head.headers"), want 200"
+RAW_STAT_B64="$(header_value "$TMP/raw-head.headers" 'X-Docker-Container-Path-Stat')"
+[[ -n "$RAW_STAT_B64" ]] || fail "raw archive HEAD did not send X-Docker-Container-Path-Stat"
+RAW_STAT="$(printf '%s' "$RAW_STAT_B64" | base64 -d 2>/dev/null)" || fail "raw archive HEAD sent an invalid base64 PathStat"
+printf '%s' "$RAW_STAT" | grep -q '"name":"uploaded file with spaces.txt"' || fail "raw archive HEAD PathStat has the wrong name: $RAW_STAT"
+EXPECTED_SIZE="$(wc -c <"$UPLOAD" | tr -d ' ')"
+printf '%s' "$RAW_STAT" | grep -q "\"size\":$EXPECTED_SIZE" || fail "raw archive HEAD PathStat has the wrong size: $RAW_STAT"
+printf '%s' "$RAW_STAT" | grep -q '"mode":416' || fail "raw archive HEAD PathStat has the wrong mode: $RAW_STAT"
+
+engine_request GET "$RAW_PATH" "$TMP/raw-get.tar" "$TMP/raw-get.headers"
+[[ "$(http_status "$TMP/raw-get.headers")" == 200 ]] || fail "raw archive GET returned $(http_status "$TMP/raw-get.headers"), want 200"
+[[ "$(header_value "$TMP/raw-get.headers" 'Content-Type')" == application/x-tar ]] || fail "raw archive GET Content-Type was $(header_value "$TMP/raw-get.headers" 'Content-Type'), want application/x-tar"
+tar -xOf "$TMP/raw-get.tar" 'uploaded file with spaces.txt' >"$TMP/raw extracted.txt" || fail "raw archive GET did not contain the requested member"
+cmp -s "$UPLOAD" "$TMP/raw extracted.txt" || fail "raw archive GET member content differs from the uploaded file"
+pass "raw v1.53 archive HEAD/GET return Docker PathStat and the tar stream"
+
 # docker export must stream the container rootfs while omitting live
 # pseudo-filesystems and mounted volume data. The sentinel lives on a named
 # volume; a rootfs file must survive. dink runs tar inside the container with
@@ -142,6 +190,15 @@ fi
 pass "docker export streams rootfs and omits pseudo-filesystems and mounted volumes"
 
 docker stop -t 1 "$CONTAINER" >/dev/null
+
+# A stopped container has no running Pod filesystem. Both raw archive verbs
+# must fail with the Docker conflict status instead of fabricating content.
+engine_request HEAD "$RAW_PATH" "$TMP/stopped-head.body" "$TMP/stopped-head.headers"
+[[ "$(http_status "$TMP/stopped-head.headers")" == 409 ]] || fail "raw archive HEAD on a stopped container returned $(http_status "$TMP/stopped-head.headers"), want 409"
+engine_request GET "$RAW_PATH" "$TMP/stopped-get.body" "$TMP/stopped-get.headers"
+[[ "$(http_status "$TMP/stopped-get.headers")" == 409 ]] || fail "raw archive GET on a stopped container returned $(http_status "$TMP/stopped-get.headers"), want 409"
+grep -qi 'not running' "$TMP/stopped-get.body" || fail "raw archive GET on a stopped container did not explain that it is not running"
+
 if docker cp "$CONTAINER:/work/nested dir/uploaded file with spaces.txt" "$TMP/stopped.txt" >"$TMP/stopped.out" 2>"$TMP/stopped.err"; then
   fail "docker cp from a stopped container unexpectedly succeeded; retained-filesystem semantics are not implemented"
 fi

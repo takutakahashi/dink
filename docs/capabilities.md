@@ -237,8 +237,9 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   can only select by whole seconds, so dink requests timestamps internally and
   applies the exact nanosecond bounds to the stream (hiding the timestamps
   unless `--timestamps` was requested). Unit-tested for RFC3339, fractional and
-  integer forms and for the live and retained filters; the live fractional
-  boundary is not yet live-verified.
+  integer forms and for the live and retained filters. The Docker CLI fractional
+  boundary and `--since`/`--tail`/`--follow` against a stopped container whose
+  Pod was deleted are live-verified.
 - Attach of an already-running container through Kubernetes SPDY attach, including
   the Docker WebSocket variant (`GET /containers/{id}/attach/ws`). The
   WebSocket endpoint uses the same attach lease, ownership checks, and
@@ -272,7 +273,10 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   `PATH`. Running-container copy, `path/.` directory contents, and copying into
   an existing local directory are live-verified and checked in. Docker emits
   directory-contents members as `./name`, so the E2E assertion accepts both
-  `name` and `./name` spellings.
+  `name` and `./name` spellings. Raw v1.53 `HEAD`/`GET` is live-verified too:
+  `HEAD` returns the base64 `X-Docker-Container-Path-Stat` header, `GET`
+  returns `application/x-tar`, and both verbs return `409` with a not-running
+  message once the container stops.
 - Container export (`GET /containers/{id}/export`) streams a `tar -C / -cf - .`
   archive of the owned running Pod's workload filesystem. It excludes the live
   pseudo-filesystems (`/proc`, `/sys`, `/dev`), dink's shared-network gate
@@ -285,8 +289,9 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   `200` so a missing `tar` executable or a failed exec returns an explicit
   `500`, never a false-success archive. Running-only; stopped export has no
   retained filesystem. Unit-tested (including a real-tar rootfs-present /
-  volume-sentinel-absent check) and covered by the checked-in archive scenario;
-  not yet live-verified.
+  volume-sentinel-absent check) and live-verified through the checked-in
+  archive scenario, which confirms a rootfs file survives while named-volume
+  data and live pseudo-filesystems are omitted.
 - Container rename (`POST /containers/{id}/rename`) updates name lookup without
   changing the Docker container ID, rejects a name already used by another
   owned container, validates DNS-label names, and publishes a `rename` event.
@@ -295,10 +300,9 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   `ps_args` query value, in the owned running Pod's workload container and
   returns Docker-shaped `Titles`/`Processes` arrays. It requires the image to
   provide `ps`; missing commands and output over 1 MiB are reported explicitly.
-  A live run already listed the workload process. The follow-up row-shape fix
-  (pad every row to `len(Titles)`, keep command plus arguments in the final
-  cell, and filter the probe `ps`) is unit-tested; its E2E assertion is pending
-  live re-verification.
+  The row-shape fix (pad every row to `len(Titles)`, keep command plus arguments
+  in the final cell, and filter the probe `ps`) is unit-tested, and the checked-in
+  `e2e/run.sh` `docker top` assertion is live-verified.
 - Private-registry pull with registry credentials kept in a namespaced
   Kubernetes Secret (never a ConfigMap). Anonymous public pull is live-verified;
   this credentialed path is unit-tested only.
