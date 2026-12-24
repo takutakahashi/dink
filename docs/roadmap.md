@@ -96,6 +96,10 @@ The following Docker Engine API families remain incomplete or unsupported:
   502. A stopped container returns 409 because stop deletes the Pod and its
   writable rootfs; `docker cp`, `docker export`, and `docker commit` share that
   stopped-filesystem limitation.
+  Supporting stopped-container diff, commit, or export would require retaining
+  a rootfs snapshot across Pod deletion, which implies a per-container PVC
+  plus a storage lifecycle and cleanup policy. That is a separate
+  stop-semantics change and is not implemented here.
 - Streaming stats is implemented through the optional configured Kubernetes
   metrics source and live-verified; `POST /commit` is implemented and
   live-verified for running containers with the registry image handoff,

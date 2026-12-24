@@ -54,12 +54,15 @@ raw_changes() {
   esac
 }
 
-diff_has_path() {
-  awk -v want="$1" '$2 == want { found = 1 } END { exit !found }' "$TMP/diff.txt"
+# Docker CLI versions differ in whether they pad the kind column. Parse fields
+# instead of anchoring at the start of the line, but still require the exact
+# kind and the exact path.
+diff_has() {
+  awk -v kind="$1" -v path="$2" 'NF >= 2 && $1 == kind && $2 == path { found = 1 } END { exit !found }' "$TMP/diff.txt"
 }
 
-diff_has_prefix() {
-  awk -v want="$1" 'index($2, want "/") == 1 { found = 1 } END { exit !found }' "$TMP/diff.txt"
+diff_has_any() {
+  awk -v path="$1" 'NF >= 2 && ($2 == path || index($2, path "/") == 1) { found = 1 } END { exit !found }' "$TMP/diff.txt"
 }
 
 cleanup() {
@@ -108,28 +111,30 @@ pass "started a container with a named volume, tmpfs, and rootfs changes"
 docker diff "$CONTAINER" >"$TMP/diff.txt" || fail "docker diff failed for a running container"
 sed 's/^/  /' "$TMP/diff.txt"
 
-diff_has_path 'A /tmp/new-file' || fail "docker diff missing the added file"
-diff_has_path 'A /tmp/new-dir' || fail "docker diff missing the added directory"
-diff_has_path 'A /tmp/new-dir/nested' || fail "docker diff missing the nested added file"
-diff_has_path 'C /tmp' || fail "docker diff missing the surviving added-file ancestor"
-diff_has_path 'C /etc' || fail "docker diff missing the modified-file ancestor"
-diff_has_path 'C /etc/passwd' || fail "docker diff missing the modified base file"
-diff_has_path 'D /etc/group' || fail "docker diff missing the deleted base file"
+diff_has A /tmp/new-file || fail "docker diff missing the added file"
+diff_has A /tmp/new-dir || fail "docker diff missing the added directory"
+diff_has A /tmp/new-dir/nested || fail "docker diff missing the nested added file"
+diff_has C /tmp || fail "docker diff missing the surviving added-file ancestor"
+diff_has C /etc || fail "docker diff missing the modified-file ancestor"
+diff_has C /etc/passwd || fail "docker diff missing the modified base file"
+diff_has D /etc/group || fail "docker diff missing the deleted base file"
 pass "docker diff reports add, modify, and delete with surviving ancestor directories"
 
 for hidden in /tmp/persistent /tmp/volatile /proc /sys /dev /dink; do
-  if diff_has_prefix "$hidden" || diff_has_path "$hidden"; then
+  if diff_has_any "$hidden"; then
     fail "docker diff leaked hidden mount $hidden"
   fi
 done
 for generated in /etc/hosts /etc/hostname /etc/resolv.conf; do
-  if diff_has_path "$generated"; then
+  if diff_has_any "$generated"; then
     fail "docker diff leaked kubelet-generated $generated"
   fi
 done
 pass "docker diff hides named-volume, tmpfs, pseudo-filesystem, and kubelet-generated mounts"
 
-awk '{ print $2 }' "$TMP/diff.txt" >"$TMP/paths"
+# Strip only the optional padding and kind column so paths that contain spaces
+# are compared intact.
+sed -E 's/^[[:space:]]*[ACD][[:space:]]+//; s/[[:space:]]+$//' "$TMP/diff.txt" >"$TMP/paths"
 LC_ALL=C sort -c "$TMP/paths" || fail "docker diff paths are not sorted"
 pass "docker diff returns paths in ascending order"
 

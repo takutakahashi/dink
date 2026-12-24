@@ -577,9 +577,8 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   auth and was disposable; the fallback credential is operator-supplied, never
   the client's session credential.
 - Many official Docker Engine API families remain unimplemented and return
-  501 unless noted: `diff`/`changes`, `checkpoint`, registry `search`,
-  Swarm mutations, plugin mutations, volume drivers, and the legacy
-  `POST /build` route.
+  501 unless noted: `checkpoint`, registry `search`, Swarm mutations, plugin
+  mutations, volume drivers, and the legacy `POST /build` route.
   `POST /auth` validates supplied credentials against an explicitly
   configured registry host (the push, runtime, or BuildKit endpoint) with a
   real registry `/v2/` handshake. It never stores them; malformed bodies,
