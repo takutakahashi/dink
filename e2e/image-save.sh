@@ -45,6 +45,9 @@ trap cleanup EXIT
 
 [[ "$GOOS" != "$PLATFORM" && -n "$GOOS" && -n "$GOARCH" ]] || fail "DINK_E2E_SAVE_PLATFORM must be GOOS/GOARCH"
 command -v tar >/dev/null || fail "tar is required"
+for tool in jq sha256sum; do
+  command -v "$tool" >/dev/null || fail "$tool is required for OCI layout verification"
+done
 if [[ -n "${DINK_E2E_GO:-}" ]]; then
   read -r -a GO_CMD <<<"$DINK_E2E_GO"
 elif command -v mise >/dev/null 2>&1; then
@@ -89,6 +92,60 @@ tar -tf "$WORK/saved.tar" | grep -qx 'manifest.json' || fail "saved archive has 
 MANIFEST="$(tar -xOf "$WORK/saved.tar" manifest.json)"
 grep -q "$TAG" <<<"$MANIFEST" || fail "saved manifest.json does not reference $TAG"
 pass "docker image save produced a Docker archive with manifest.json"
+
+# Docker clients only read manifest.json, but dink also promises a complete OCI
+# image layout in the same archive. Extract and verify the layout metadata,
+# descriptor identities, blob sizes, and content digests rather than trusting
+# file names alone.
+OCI_DIR="$WORK/oci-layout"
+mkdir -p "$OCI_DIR"
+tar -xf "$WORK/saved.tar" -C "$OCI_DIR" oci-layout index.json blobs || \
+  fail "saved archive does not contain a complete OCI image layout"
+[[ "$(jq -r '.imageLayoutVersion // empty' "$OCI_DIR/oci-layout")" == 1.0.0 ]] || \
+  fail "saved OCI layout has an unexpected imageLayoutVersion"
+[[ "$(jq -r '.schemaVersion // empty' "$OCI_DIR/index.json")" == 2 ]] || \
+  fail "saved OCI index has an unexpected schemaVersion"
+
+verify_oci_blob() {
+  local blob="$1" expected_digest="$2" expected_size="$3" description="$4"
+  local actual_digest actual_size
+  [[ "$expected_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || \
+    fail "$description has an invalid sha256 digest: $expected_digest"
+  [[ -f "$blob" ]] || fail "$description blob is missing: $blob"
+  actual_size="$(wc -c <"$blob" | tr -d '[:space:]')"
+  [[ "$actual_size" == "$expected_size" ]] || \
+    fail "$description size is $actual_size, index says $expected_size"
+  actual_digest="sha256:$(sha256sum "$blob" | awk '{print $1}')"
+  [[ "$actual_digest" == "$expected_digest" ]] || \
+    fail "$description digest is $actual_digest, index says $expected_digest"
+}
+
+INDEX_COUNT="$(jq -r '.manifests | length' "$OCI_DIR/index.json")"
+[[ "$INDEX_COUNT" -ge 1 ]] || fail "saved OCI index has no manifests"
+while IFS=$'\t' read -r MANIFEST_DIGEST MANIFEST_SIZE MANIFEST_MEDIA MANIFEST_REF; do
+  MANIFEST_BLOB="$OCI_DIR/blobs/sha256/${MANIFEST_DIGEST#sha256:}"
+  verify_oci_blob "$MANIFEST_BLOB" "$MANIFEST_DIGEST" "$MANIFEST_SIZE" "OCI manifest"
+  [[ "$MANIFEST_MEDIA" == application/vnd.oci.image.manifest.v1+json || \
+     "$MANIFEST_MEDIA" == application/vnd.docker.distribution.manifest.v2+json ]] || \
+    fail "saved OCI index has an unsupported manifest media type: $MANIFEST_MEDIA"
+  [[ -z "$MANIFEST_REF" || "$MANIFEST_REF" == *"$TAG"* ]] || \
+    fail "saved OCI manifest annotation does not reference $TAG: $MANIFEST_REF"
+
+  CONFIG_DIGEST="$(jq -r '.config.digest // empty' "$MANIFEST_BLOB")"
+  CONFIG_SIZE="$(jq -r '.config.size // empty' "$MANIFEST_BLOB")"
+  CONFIG_BLOB="$OCI_DIR/blobs/sha256/${CONFIG_DIGEST#sha256:}"
+  verify_oci_blob "$CONFIG_BLOB" "$CONFIG_DIGEST" "$CONFIG_SIZE" "OCI image config"
+  [[ "$CONFIG_DIGEST" == "$ID_A" ]] || \
+    fail "saved OCI config digest $CONFIG_DIGEST differs from Docker image ID $ID_A"
+
+  LAYER_COUNT="$(jq -r '.layers | length' "$MANIFEST_BLOB")"
+  [[ "$LAYER_COUNT" -ge 1 ]] || fail "saved OCI manifest has no layers"
+  while IFS=$'\t' read -r LAYER_DIGEST LAYER_SIZE; do
+    LAYER_BLOB="$OCI_DIR/blobs/sha256/${LAYER_DIGEST#sha256:}"
+    verify_oci_blob "$LAYER_BLOB" "$LAYER_DIGEST" "$LAYER_SIZE" "OCI layer"
+  done < <(jq -r '.layers[] | [.digest, (.size | tostring)] | @tsv' "$MANIFEST_BLOB")
+done < <(jq -r '.manifests[] | [.digest, (.size | tostring), (.mediaType // ""), (.annotations["org.opencontainers.image.ref.name"] // "")] | @tsv' "$OCI_DIR/index.json")
+pass "image save emitted an OCI layout whose manifest, config and layer blobs match their recorded digests and sizes"
 
 "${B[@]}" image load -i "$WORK/saved.tar" | grep -q 'Loaded image' || fail "daemon B did not load the saved archive"
 ID_B="$("${B[@]}" image inspect -f '{{.Id}}' "$TAG")"

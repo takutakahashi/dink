@@ -98,7 +98,9 @@ static probe and a unique custom file, loads it into daemon A, saves it through
 `GET /images/get`, loads daemon B from that archive, and runs it with
 `--pull=never`. It checks that B could not see the image before import, that
 both daemons report the same Docker config ID, that the archive contains
-`manifest.json`, and that the custom file content survives.
+`manifest.json` plus a complete OCI image layout, that every OCI manifest,
+config and layer descriptor matches its blob SHA-256 and size, and that the
+custom file content survives.
 
 ```bash
 export DOCKER_HOST=unix:///tmp/dink-a.sock
@@ -108,7 +110,8 @@ export DOCKER_HOST_B=unix:///tmp/dink-b.sock
 
 Both daemons need the registry push/runtime handoff described above, and B
 must run with a different `--scope` in the same namespace. The runtime digest
-B pushes must be pullable by kubelet. Set `DINK_E2E_REGISTRY_CATALOG` to an
+B pushes must be pullable by kubelet. The script requires `jq` and
+`sha256sum` for OCI layout verification. Set `DINK_E2E_REGISTRY_CATALOG` to an
 unauthenticated registry base URL (for example `http://127.0.0.1:5000`) to also
 prove that the two scopes wrote distinct instance-hashed repositories; the
 check needs `curl`, `jq`, and `sha256sum`. Without it, the script prints an

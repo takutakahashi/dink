@@ -11,6 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +113,71 @@ func archiveTestBytes(t *testing.T, header tar.Header, content string) []byte {
 		t.Fatal(err)
 	}
 	return archive.Bytes()
+}
+
+type archiveTestEntry struct {
+	header  tar.Header
+	content string
+}
+
+func archiveTestEntries(t *testing.T, entries ...archiveTestEntry) []byte {
+	t.Helper()
+	var archive bytes.Buffer
+	writer := tar.NewWriter(&archive)
+	for _, entry := range entries {
+		header := entry.header
+		if header.Mode == 0 {
+			header.Mode = 0o640
+		}
+		if header.ModTime.IsZero() {
+			header.ModTime = time.Unix(1700000000, 0).UTC()
+		}
+		if err := writer.WriteHeader(&header); err != nil {
+			t.Fatal(err)
+		}
+		if entry.content != "" {
+			if _, err := io.WriteString(writer, entry.content); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return archive.Bytes()
+}
+
+func archiveTestHeaders(t *testing.T, archive []byte) []tar.Header {
+	t.Helper()
+	reader := tar.NewReader(bytes.NewReader(archive))
+	headers := []tar.Header{}
+	for {
+		header, err := reader.Next()
+		if err == io.EOF {
+			return headers
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers = append(headers, *header)
+	}
+}
+
+func runArchiveShell(t *testing.T, script string, args ...string) (string, int) {
+	t.Helper()
+	command := exec.Command("/bin/sh", append([]string{"-c", script, "dink-test"}, args...)...)
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	err := command.Run()
+	if err == nil {
+		return stdout.String(), 0
+	}
+	if exitErr, ok := err.(*exec.ExitError); ok {
+		return stderr.String(), exitErr.ExitCode()
+	}
+	t.Fatalf("run archive helper: %v", err)
+	return "", -1
 }
 
 func gzipArchiveBytes(t *testing.T, archive []byte) []byte {
@@ -288,7 +356,7 @@ func TestContainerArchiveUploadValidatesThenExtractsThroughOwnedPod(t *testing.T
 	engine.runtime = runtime
 	engine.routes()
 
-	request := httptest.NewRequest(http.MethodPut, "/containers/archive-upload/archive?path="+url.QueryEscape("/work dir")+"&noOverwriteDirNonDir=true&copyUIDGID=false", bytes.NewReader(archive))
+	request := httptest.NewRequest(http.MethodPut, "/containers/archive-upload/archive?path="+url.QueryEscape("/work dir"), bytes.NewReader(archive))
 	response := httptest.NewRecorder()
 	engine.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -307,6 +375,207 @@ func TestContainerArchiveUploadValidatesThenExtractsThroughOwnedPod(t *testing.T
 	wantCommand := []string{"tar", "-C", "/work dir", "-xf", "-"}
 	if !equalStrings(seen.Command, wantCommand) {
 		t.Fatalf("archive command = %#v, want %#v", seen.Command, wantCommand)
+	}
+}
+
+func TestContainerArchiveUploadNoOverwriteChecksDestinationBeforeExtraction(t *testing.T) {
+	engine, _, _ := newTestEngine(t, nil)
+	container := engine.testContainer(t, "container-archive-conflict-check", "archive-conflict-check", nil, "")
+	pod := addArchiveTestPod(t, engine, container)
+	archive := archiveTestEntries(t,
+		archiveTestEntry{header: tar.Header{Name: "payload", Mode: 0o755, Typeflag: tar.TypeDir}},
+		archiveTestEntry{header: tar.Header{Name: "payload/file.txt", Mode: 0o640, Size: int64(len("payload"))}, content: "payload"},
+	)
+	runtime := &archiveTestRuntime{}
+	engine.runtime = runtime
+	engine.routes()
+
+	request := httptest.NewRequest(http.MethodPut, "/containers/archive-conflict-check/archive?path=%2Fwork&noOverwriteDirNonDir=true", bytes.NewReader(archive))
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("PUT archive status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if len(runtime.requests) != 2 || len(runtime.inputs) != 1 {
+		t.Fatalf("runtime calls = %d, stdin captures = %d", len(runtime.requests), len(runtime.inputs))
+	}
+	check := runtime.requests[0]
+	if check.Pod != pod.Name || check.PodUID != pod.UID || check.Container != workloadContainer {
+		t.Fatalf("conflict check used the wrong owned workload identity: %+v", check)
+	}
+	wantCheck := []string{"/bin/sh", "-c", archiveConflictCheckScript, "dink-archive-check", "/work", "d", "payload", "f", "payload/file.txt"}
+	if !equalStrings(check.Command, wantCheck) {
+		t.Fatalf("conflict check command = %#v, want %#v", check.Command, wantCheck)
+	}
+	extract := runtime.requests[1]
+	if want := []string{"tar", "-C", "/work", "-xf", "-"}; !equalStrings(extract.Command, want) {
+		t.Fatalf("extract command = %#v, want %#v", extract.Command, want)
+	}
+	if !bytes.Equal(runtime.inputs[0], archive) {
+		t.Fatal("conflict check changed the archive before extraction")
+	}
+}
+
+func TestContainerArchiveUploadNoOverwriteConflictStopsBeforeExtraction(t *testing.T) {
+	engine, _, _ := newTestEngine(t, nil)
+	container := engine.testContainer(t, "container-archive-conflict", "archive-conflict", nil, "")
+	addArchiveTestPod(t, engine, container)
+	archive := archiveTestBytes(t, tar.Header{Name: "occupied", Mode: 0o640, Size: int64(len("payload"))}, "payload")
+	runtime := &archiveTestRuntime{exitCode: archiveConflictExitCode, stderr: "cannot overwrite directory occupied with a non-directory\n"}
+	engine.runtime = runtime
+	engine.routes()
+
+	request := httptest.NewRequest(http.MethodPut, "/containers/archive-conflict/archive?path=%2Fwork&noOverwriteDirNonDir=true", bytes.NewReader(archive))
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("conflicting archive status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), "cannot overwrite directory occupied") {
+		t.Fatalf("conflicting archive response = %s", response.Body.String())
+	}
+	if len(runtime.requests) != 1 || len(runtime.inputs) != 0 {
+		t.Fatalf("runtime calls = %d, stdin captures = %d", len(runtime.requests), len(runtime.inputs))
+	}
+}
+
+func TestContainerArchiveUploadCopyUIDGIDRewritesHeaders(t *testing.T) {
+	engine, _, _ := newTestEngine(t, nil)
+	container := engine.testContainer(t, "container-archive-owner", "archive-owner", nil, "")
+	container.Config.User = "1234:2345"
+	if _, err := engine.store(context.Background(), "container", container.Name, container); err != nil {
+		t.Fatal(err)
+	}
+	pod := addArchiveTestPod(t, engine, container)
+	archive := archiveTestEntries(t,
+		archiveTestEntry{header: tar.Header{Name: "payload", Mode: 0o755, Typeflag: tar.TypeDir, Uid: 111, Gid: 112, Uname: "old", Gname: "old"}},
+		archiveTestEntry{header: tar.Header{Name: "payload/file.txt", Mode: 0o640, Size: int64(len("owned")), Uid: 111, Gid: 112, Uname: "old", Gname: "old"}, content: "owned"},
+	)
+	runtime := &archiveTestRuntime{output: []byte("1234:2345\n")}
+	engine.runtime = runtime
+	engine.routes()
+
+	request := httptest.NewRequest(http.MethodPut, "/containers/archive-owner/archive?path=%2Fwork&copyUIDGID=true", bytes.NewReader(archive))
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("PUT archive status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if len(runtime.requests) != 2 || len(runtime.inputs) != 1 {
+		t.Fatalf("runtime calls = %d, stdin captures = %d", len(runtime.requests), len(runtime.inputs))
+	}
+	resolve := runtime.requests[0]
+	if resolve.Pod != pod.Name || resolve.PodUID != pod.UID || resolve.Container != workloadContainer {
+		t.Fatalf("ownership lookup used the wrong owned workload identity: %+v", resolve)
+	}
+	wantResolve := []string{"/bin/sh", "-c", archiveOwnershipScript, "dink-archive-owner", "1234:2345", "/etc/passwd", "/etc/group"}
+	if !equalStrings(resolve.Command, wantResolve) {
+		t.Fatalf("ownership command = %#v, want %#v", resolve.Command, wantResolve)
+	}
+	headers := archiveTestHeaders(t, runtime.inputs[0])
+	if len(headers) != 2 {
+		t.Fatalf("rewritten archive members = %d, want 2", len(headers))
+	}
+	for _, header := range headers {
+		if header.Uid != 1234 || header.Gid != 2345 || header.Uname != "" || header.Gname != "" {
+			t.Fatalf("member %q ownership = %d:%d/%q:%q, want 1234:2345", header.Name, header.Uid, header.Gid, header.Uname, header.Gname)
+		}
+	}
+	if got := string(readTarMember(t, runtime.inputs[0], "payload/file.txt")); got != "owned" {
+		t.Fatalf("rewritten archive contents = %q, want owned", got)
+	}
+}
+
+func TestContainerArchiveUploadCopyUIDGIDRequiresShell(t *testing.T) {
+	engine, _, _ := newTestEngine(t, nil)
+	container := engine.testContainer(t, "container-archive-owner-missing", "archive-owner-missing", nil, "")
+	container.Config.User = "1000:1000"
+	if _, err := engine.store(context.Background(), "container", container.Name, container); err != nil {
+		t.Fatal(err)
+	}
+	addArchiveTestPod(t, engine, container)
+	archive := archiveTestBytes(t, tar.Header{Name: "payload.txt", Mode: 0o640, Size: int64(len("payload"))}, "payload")
+	runtime := &archiveTestRuntime{exitCode: 127}
+	engine.runtime = runtime
+	engine.routes()
+
+	request := httptest.NewRequest(http.MethodPut, "/containers/archive-owner-missing/archive?path=%2Fwork&copyUIDGID=true", bytes.NewReader(archive))
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	if response.Code != http.StatusNotImplemented {
+		t.Fatalf("missing-shell archive status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if len(runtime.requests) != 1 || len(runtime.inputs) != 0 {
+		t.Fatalf("runtime calls = %d, stdin captures = %d", len(runtime.requests), len(runtime.inputs))
+	}
+}
+
+func TestArchiveConflictCheckScriptMatchesDockerTypeRules(t *testing.T) {
+	dest := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dest, "existing-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "existing-file"), []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		args []string
+		code int
+	}{
+		{name: "regular over directory", args: []string{"f", "existing-dir"}, code: archiveConflictExitCode},
+		{name: "directory over regular", args: []string{"d", "existing-file"}, code: archiveConflictExitCode},
+		{name: "regular over regular", args: []string{"f", "existing-file"}, code: 0},
+		{name: "directory over directory", args: []string{"d", "existing-dir"}, code: 0},
+		{name: "regular over missing", args: []string{"f", "missing"}, code: 0},
+		{name: "directory over missing", args: []string{"d", "missing"}, code: 0},
+		{name: "root member", args: []string{"d", "."}, code: 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stderr, code := runArchiveShell(t, archiveConflictCheckScript, append([]string{dest}, test.args...)...)
+			if code != test.code {
+				t.Fatalf("helper exit = %d, want %d; stderr = %s", code, test.code, stderr)
+			}
+		})
+	}
+}
+
+func TestArchiveOwnershipScriptResolvesDockerUserSyntax(t *testing.T) {
+	dir := t.TempDir()
+	passwd := filepath.Join(dir, "passwd")
+	group := filepath.Join(dir, "group")
+	if err := os.WriteFile(passwd, []byte("alice:x:1001:2001::/home/alice:/bin/sh\n1234:x:1234:4321::/home/numeric:/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(group, []byte("staff:x:3001:alice\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		user string
+		want string
+		code int
+	}{
+		{user: "alice", want: "1001:2001"},
+		{user: "alice:staff", want: "1001:3001"},
+		{user: "1234", want: "1234:4321"},
+		{user: "1234:9999", want: "1234:9999"},
+		{user: "9999", want: "9999:0"},
+		{user: ":9999", want: "0:9999"},
+		{user: "1234:", want: "1234:0"},
+		{user: "missing", code: 3},
+		{user: "alice:missing", code: 4},
+	}
+	for _, test := range tests {
+		t.Run(test.user, func(t *testing.T) {
+			stderr, code := runArchiveShell(t, archiveOwnershipScript, test.user, passwd, group)
+			if code != test.code {
+				t.Fatalf("helper exit = %d, want %d; stderr = %s", code, test.code, stderr)
+			}
+			if test.code == 0 && strings.TrimSpace(stderr) != test.want {
+				t.Fatalf("helper output = %q, want %q", strings.TrimSpace(stderr), test.want)
+			}
+		})
 	}
 }
 

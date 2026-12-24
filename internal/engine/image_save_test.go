@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -136,6 +137,56 @@ func TestImageSaveFetchesImmutableDigestAndStreamsDockerArchive(t *testing.T) {
 	}
 	if string(data) != "image-save-proof\n" {
 		t.Fatalf("saved layer content = %q", data)
+	}
+
+	archiveBytes := response.Body.Bytes()
+	var layout struct {
+		Version string `json:"imageLayoutVersion"`
+	}
+	if err := json.Unmarshal(readTarMember(t, archiveBytes, "oci-layout"), &layout); err != nil {
+		t.Fatalf("decode OCI layout: %v", err)
+	}
+	if layout.Version != ociLayoutVersion {
+		t.Fatalf("OCI layout version = %q", layout.Version)
+	}
+	var index struct {
+		SchemaVersion int             `json:"schemaVersion"`
+		Manifests     []v1.Descriptor `json:"manifests"`
+	}
+	if err := json.Unmarshal(readTarMember(t, archiveBytes, "index.json"), &index); err != nil {
+		t.Fatalf("decode OCI index: %v", err)
+	}
+	if index.SchemaVersion != 2 || len(index.Manifests) != 1 {
+		t.Fatalf("OCI index = schema %d, manifests %d", index.SchemaVersion, len(index.Manifests))
+	}
+	rawManifest, err := image.RawManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor := index.Manifests[0]
+	if descriptor.Digest != manifest || descriptor.Size != int64(len(rawManifest)) {
+		t.Fatalf("OCI manifest descriptor = %s/%d, want %s/%d", descriptor.Digest, descriptor.Size, manifest, len(rawManifest))
+	}
+	if descriptor.Annotations[ociRefNameAnnotation] != savedTag.Name() {
+		t.Fatalf("OCI ref annotation = %q, want %q", descriptor.Annotations[ociRefNameAnnotation], savedTag.Name())
+	}
+	if blob := readTarMember(t, archiveBytes, ociBlobPath(manifest)); !bytes.Equal(blob, rawManifest) {
+		t.Fatal("OCI manifest blob differs from the registry manifest")
+	}
+	if blob := readTarMember(t, archiveBytes, ociBlobPath(configName)); !bytes.Equal(blob, rawConfig) {
+		t.Fatal("OCI config blob differs from the registry config")
+	}
+	layerDigest, err := layer.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	layerSize, err := layer.Size()
+	if err != nil {
+		t.Fatal(err)
+	}
+	layerBlob := readTarMember(t, archiveBytes, ociBlobPath(layerDigest))
+	if int64(len(layerBlob)) != layerSize {
+		t.Fatalf("OCI layer blob size = %d, want %d", len(layerBlob), layerSize)
 	}
 }
 

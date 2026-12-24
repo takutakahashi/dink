@@ -30,7 +30,136 @@ const (
 	maxArchiveMetadataBytes = int64(2 << 20)
 	maxArchiveEntries       = 100000
 	maxArchiveStderrBytes   = 16 << 10
+	archiveConflictExitCode = 3
 )
+
+type archiveMember struct {
+	name      string
+	directory bool
+}
+
+// archiveConflictCheckScript runs inside the owned workload container. It only
+// uses shell built-ins so images without stat/find can still enforce the
+// flag; images without /bin/sh fail explicitly instead of ignoring it.
+const archiveConflictCheckScript = `dest=$1
+shift
+while [ "$#" -ge 2 ]; do
+	kind=$1
+	rel=$2
+	shift 2
+	if [ "$rel" = "." ]; then
+		continue
+	fi
+	target=$dest/$rel
+	if [ "$kind" = "d" ]; then
+		if [ ! -d "$target" ] && { [ -e "$target" ] || [ -L "$target" ]; }; then
+			printf 'cannot overwrite non-directory %s with a directory\n' "$rel" >&2
+			exit 3
+		fi
+	elif [ -d "$target" ]; then
+		printf 'cannot overwrite directory %s with a non-directory\n' "$rel" >&2
+		exit 3
+	fi
+done`
+
+// archiveOwnershipScript resolves Docker's Config.User syntax against the
+// container's own account database. The passwd/group paths are parameters so
+// the resolution logic can be tested without a container.
+const archiveOwnershipScript = `user=$1
+passwd_file=$2
+group_file=$3
+if [ -z "$user" ]; then
+	printf '0:0\n'
+	exit 0
+fi
+uid_part=${user%%:*}
+case "$user" in
+	*:*) has_group=1; gid_part=${user#*:} ;;
+	*) has_group=0; gid_part= ;;
+esac
+resolved_uid=
+resolved_gid=
+primary_gid=
+lookup_passwd_name() {
+	[ -r "$passwd_file" ] || return 1
+	while IFS=: read -r name password uid gid rest; do
+		if [ "$name" = "$1" ]; then
+			resolved_uid=$uid
+			primary_gid=$gid
+			return 0
+		fi
+	done < "$passwd_file"
+	return 1
+}
+lookup_passwd_uid() {
+	[ -r "$passwd_file" ] || return 1
+	while IFS=: read -r name password uid gid rest; do
+		if [ "$uid" = "$1" ]; then
+			primary_gid=$gid
+			return 0
+		fi
+	done < "$passwd_file"
+	return 1
+}
+lookup_group_name() {
+	[ -r "$group_file" ] || return 1
+	while IFS=: read -r name password gid members; do
+		if [ "$name" = "$1" ]; then
+			resolved_gid=$gid
+			return 0
+		fi
+	done < "$group_file"
+	return 1
+}
+if [ -z "$uid_part" ]; then
+	resolved_uid=0
+else
+	case "$uid_part" in
+		*[!0-9]*)
+			if ! lookup_passwd_name "$uid_part"; then
+				printf 'container user %s was not found in %s\n' "$uid_part" "$passwd_file" >&2
+				exit 3
+			fi
+			;;
+		*) resolved_uid=$uid_part ;;
+	esac
+fi
+if [ "$has_group" -eq 1 ]; then
+	if [ -z "$gid_part" ]; then
+		resolved_gid=0
+	else
+		case "$gid_part" in
+			*[!0-9]*)
+				if ! lookup_group_name "$gid_part"; then
+					printf 'container group %s was not found in %s\n' "$gid_part" "$group_file" >&2
+					exit 4
+				fi
+				;;
+			*) resolved_gid=$gid_part ;;
+		esac
+	fi
+else
+	if [ -z "$uid_part" ]; then
+		resolved_gid=0
+	else
+		case "$uid_part" in
+			*[!0-9]*) : ;;
+			*) if ! lookup_passwd_uid "$uid_part"; then primary_gid=0; fi ;;
+		esac
+		if [ -n "$primary_gid" ]; then
+			resolved_gid=$primary_gid
+		else
+			resolved_gid=0
+		fi
+	fi
+fi
+case "$resolved_uid" in
+	''|*[!0-9]*) printf 'resolved user ID is not numeric\n' >&2; exit 5 ;;
+esac
+case "$resolved_gid" in
+	''|*[!0-9]*) printf 'resolved group ID is not numeric\n' >&2; exit 5 ;;
+esac
+printf '%s:%s\n' "$resolved_uid" "$resolved_gid"`
 
 // archivePathStat is the Docker Engine PathStat payload carried in a base64
 // JSON response header. os.FileMode is intentionally used here because that is
@@ -54,6 +183,22 @@ type cappedBuffer struct {
 	limit     int
 	data      bytes.Buffer
 	truncated bool
+}
+
+var errArchiveRewriteLimit = errors.New("rewritten container archive exceeds the configured byte limit")
+
+type archiveLimitedWriter struct {
+	writer    io.Writer
+	remaining int64
+}
+
+func (w *archiveLimitedWriter) Write(payload []byte) (int, error) {
+	if int64(len(payload)) > w.remaining {
+		return 0, errArchiveRewriteLimit
+	}
+	written, err := w.writer.Write(payload)
+	w.remaining -= int64(written)
+	return written, err
 }
 
 func (b *cappedBuffer) Write(payload []byte) (int, error) {
@@ -415,6 +560,14 @@ func (e *Engine) containerArchivePut(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return err
 	}
+	noOverwrite, err := archiveBoolOption(r.URL.Query().Get("noOverwriteDirNonDir"), "noOverwriteDirNonDir")
+	if err != nil {
+		return err
+	}
+	copyUIDGID, err := archiveBoolOption(r.URL.Query().Get("copyUIDGID"), "copyUIDGID")
+	if err != nil {
+		return err
+	}
 	maxBytes := e.cfg.ArchiveMaxBytes
 	if maxBytes <= 0 {
 		maxBytes = defaultArchiveMaxBytes
@@ -495,11 +648,34 @@ func (e *Engine) containerArchivePut(w http.ResponseWriter, r *http.Request) err
 		}
 		archive = decoded
 	}
-	if err := validateContainerArchive(archive); err != nil {
+	members, err := validateContainerArchive(archive)
+	if err != nil {
 		return err
+	}
+	if noOverwrite {
+		if err := e.checkArchiveConflicts(r.Context(), pod, c, clean, members); err != nil {
+			return err
+		}
 	}
 	if _, err := archive.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("rewind validated container archive staging file: %w", err)
+	}
+	if copyUIDGID {
+		uid, gid, applied, err := e.containerArchiveOwnership(r.Context(), pod, c)
+		if err != nil {
+			return err
+		}
+		if applied {
+			rewritten, rewrittenName, err := rewriteContainerArchiveOwnership(archive, maxBytes, uid, gid)
+			if err != nil {
+				return err
+			}
+			archive = rewritten
+			defer func() {
+				_ = rewritten.Close()
+				_ = os.Remove(rewrittenName)
+			}()
+		}
 	}
 	stderr := &cappedBuffer{limit: maxArchiveStderrBytes}
 	code, runErr := e.runtime.Exec(r.Context(), ExecRequest{
@@ -516,8 +692,144 @@ func (e *Engine) containerArchivePut(w http.ResponseWriter, r *http.Request) err
 	return nil
 }
 
-func validateContainerArchive(archive io.Reader) error {
-	reader := tar.NewReader(archive)
+func archiveBoolOption(raw, name string) (bool, error) {
+	if raw == "" {
+		return false, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fail(400, "invalid %s value %q", name, raw)
+	}
+	return value, nil
+}
+
+func (e *Engine) checkArchiveConflicts(ctx context.Context, pod *core.Pod, c ContainerRecord, clean string, members []archiveMember) error {
+	const (
+		maxBatchMembers = 512
+		maxBatchBytes   = 32 << 10
+		maxMemberBytes  = 1 << 20
+	)
+	batch := make([]string, 0, maxBatchMembers*2)
+	batchBytes := len(clean) + len(archiveConflictCheckScript) + len("dink-archive-check")
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		command := append([]string{"/bin/sh", "-c", archiveConflictCheckScript, "dink-archive-check", clean}, batch...)
+		stderr := &cappedBuffer{limit: maxArchiveStderrBytes}
+		code, err := e.runtime.Exec(ctx, ExecRequest{
+			Namespace: e.namespace, Pod: pod.Name, PodUID: pod.UID, Container: c.kubeContainer(),
+			Command: command, Stderr: stderr,
+		})
+		if err != nil {
+			return err
+		}
+		if code == 0 {
+			batch = batch[:0]
+			batchBytes = len(clean) + len(archiveConflictCheckScript) + len("dink-archive-check")
+			return nil
+		}
+		message := strings.TrimSpace(stderr.String())
+		if code == archiveConflictExitCode {
+			if message == "" {
+				message = "container archive destination type conflict"
+			}
+			return fail(400, "%s", message)
+		}
+		if code == 126 || code == 127 {
+			return fail(501, "container archive noOverwriteDirNonDir requires /bin/sh in the container image")
+		}
+		if message == "" {
+			message = fmt.Sprintf("destination check exited with code %d", code)
+		}
+		return fail(400, "container archive destination check failed: %s", message)
+	}
+	for _, member := range members {
+		if member.name == "." {
+			continue
+		}
+		kind := "f"
+		if member.directory {
+			kind = "d"
+		}
+		memberBytes := len(kind) + len(member.name) + 2
+		if memberBytes > maxMemberBytes {
+			return fail(400, "container archive member path is too long for noOverwriteDirNonDir")
+		}
+		if len(batch) != 0 && (len(batch)/2 >= maxBatchMembers || batchBytes+memberBytes > maxBatchBytes) {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		batch = append(batch, kind, member.name)
+		batchBytes += memberBytes
+	}
+	return flush()
+}
+
+func (e *Engine) containerArchiveOwnership(ctx context.Context, pod *core.Pod, c ContainerRecord) (int, int, bool, error) {
+	user := strings.TrimSpace(c.Config.User)
+	if user == "" {
+		user = strings.TrimSpace(e.containerImageDefaults(ctx, c).User)
+	}
+	if user == "" {
+		return 0, 0, false, nil
+	}
+	stdout := &cappedBuffer{limit: 4096}
+	stderr := &cappedBuffer{limit: maxArchiveStderrBytes}
+	code, err := e.runtime.Exec(ctx, ExecRequest{
+		Namespace: e.namespace, Pod: pod.Name, PodUID: pod.UID, Container: c.kubeContainer(),
+		Command: []string{
+			"/bin/sh", "-c", archiveOwnershipScript, "dink-archive-owner",
+			user, "/etc/passwd", "/etc/group",
+		},
+		Stdout: stdout, Stderr: stderr,
+	})
+	if err != nil {
+		return 0, 0, false, err
+	}
+	message := strings.TrimSpace(stderr.String())
+	if code == 126 || code == 127 {
+		return 0, 0, false, fail(501, "container archive copyUIDGID requires /bin/sh in the container image")
+	}
+	if code != 0 {
+		if message == "" {
+			message = fmt.Sprintf("ownership lookup exited with code %d", code)
+		}
+		return 0, 0, false, fail(400, "container archive copyUIDGID cannot resolve user %q: %s", user, message)
+	}
+	uidText, gidText, ok := strings.Cut(strings.TrimSpace(stdout.String()), ":")
+	if !ok {
+		return 0, 0, false, fail(500, "container archive copyUIDGID returned a malformed user identity")
+	}
+	uid, err := strconv.ParseUint(uidText, 10, 32)
+	if err != nil {
+		return 0, 0, false, fail(500, "container archive copyUIDGID returned an invalid user ID")
+	}
+	gid, err := strconv.ParseUint(gidText, 10, 32)
+	if err != nil {
+		return 0, 0, false, fail(500, "container archive copyUIDGID returned an invalid group ID")
+	}
+	return int(uid), int(gid), true, nil
+}
+
+func rewriteContainerArchiveOwnership(source io.Reader, maxBytes int64, uid, gid int) (*os.File, string, error) {
+	output, err := os.CreateTemp("", "dink-container-archive-owner-*")
+	if err != nil {
+		return nil, "", fmt.Errorf("create ownership container archive staging file: %w", err)
+	}
+	name := output.Name()
+	cleanup := func() {
+		_ = output.Close()
+		_ = os.Remove(name)
+	}
+	if err := output.Chmod(0o600); err != nil {
+		cleanup()
+		return nil, "", fmt.Errorf("secure ownership container archive staging file: %w", err)
+	}
+	limited := &archiveLimitedWriter{writer: output, remaining: maxBytes}
+	writer := tar.NewWriter(limited)
+	reader := tar.NewReader(source)
 	entries := 0
 	for {
 		header, err := reader.Next()
@@ -525,24 +837,85 @@ func validateContainerArchive(archive io.Reader) error {
 			break
 		}
 		if err != nil {
-			return fail(400, "container archive is not a valid tar stream: %v", err)
+			cleanup()
+			return nil, "", fail(400, "container archive is not a valid tar stream: %v", err)
 		}
 		entries++
 		if entries > maxArchiveEntries {
-			return fail(413, "container archive contains too many members")
+			cleanup()
+			return nil, "", fail(413, "container archive contains too many members")
+		}
+		header.Uid, header.Gid = uid, gid
+		header.Uname, header.Gname = "", ""
+		clearArchiveOwnershipPAX(header)
+		if err := writer.WriteHeader(header); err != nil {
+			cleanup()
+			if errors.Is(err, errArchiveRewriteLimit) {
+				return nil, "", fail(413, "rewritten container archive exceeds the configured %d byte limit", maxBytes)
+			}
+			return nil, "", fmt.Errorf("write ownership container archive header: %w", err)
+		}
+		if _, err := io.Copy(writer, reader); err != nil {
+			cleanup()
+			if errors.Is(err, errArchiveRewriteLimit) {
+				return nil, "", fail(413, "rewritten container archive exceeds the configured %d byte limit", maxBytes)
+			}
+			return nil, "", fmt.Errorf("copy ownership container archive member: %w", err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		cleanup()
+		if errors.Is(err, errArchiveRewriteLimit) {
+			return nil, "", fail(413, "rewritten container archive exceeds the configured %d byte limit", maxBytes)
+		}
+		return nil, "", fmt.Errorf("finish ownership container archive: %w", err)
+	}
+	if _, err := output.Seek(0, io.SeekStart); err != nil {
+		cleanup()
+		return nil, "", fmt.Errorf("rewind ownership container archive staging file: %w", err)
+	}
+	return output, name, nil
+}
+
+func clearArchiveOwnershipPAX(header *tar.Header) {
+	for _, key := range []string{
+		"uid", "gid", "uname", "gname",
+		"Uid", "Gid", "Uname", "Gname",
+		"SCHILY.uid", "SCHILY.gid", "UNIX.uid", "UNIX.gid",
+	} {
+		delete(header.PAXRecords, key)
+	}
+}
+
+func validateContainerArchive(archive io.Reader) ([]archiveMember, error) {
+	reader := tar.NewReader(archive)
+	entries := 0
+	members := []archiveMember{}
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fail(400, "container archive is not a valid tar stream: %v", err)
+		}
+		entries++
+		if entries > maxArchiveEntries {
+			return nil, fail(413, "container archive contains too many members")
 		}
 		cleaned, err := validateArchiveMember(header)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if cleaned == "." && header.Typeflag != tar.TypeDir {
-			return fail(400, "container archive root member must be a directory")
+			return nil, fail(400, "container archive root member must be a directory")
 		}
+		members = append(members, archiveMember{name: cleaned, directory: header.Typeflag == tar.TypeDir})
 	}
 	if entries == 0 {
-		return fail(400, "container archive contains no members")
+		return nil, fail(400, "container archive contains no members")
 	}
-	return nil
+	return members, nil
 }
 
 func validateArchiveMember(header *tar.Header) (string, error) {

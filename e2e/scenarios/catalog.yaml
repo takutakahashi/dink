@@ -435,7 +435,9 @@ scenarios:
       registry: >-
         both daemons started with --registry-push/--registry-runtime; kubelet
         can pull daemon B's runtime digest
-      client: docker CLI and a Go toolchain (mise go@1.25 or DINK_E2E_GO)
+      client: >-
+        docker CLI, jq, sha256sum, and a Go toolchain (mise go@1.25 or
+        DINK_E2E_GO)
       kubernetes: none from the harness (the daemons already have credentials)
       env:
         DOCKER_HOST: required, daemon A
@@ -450,7 +452,8 @@ scenarios:
       - generates a FROM scratch Docker-save archive with a static probe and unique custom file
       - daemon A loads the source archive with the expected Docker config image ID
       - daemon B does not have the tag before import
-      - docker image save emits a Docker archive containing manifest.json
+      - docker image save emits a Docker archive containing manifest.json and an OCI image layout
+      - OCI manifest, config and layer blobs match their descriptor digests and sizes
       - daemon B loads the saved archive and reports the same Docker config ID
       - the image config label and custom file contents survive the round trip
       - both daemons run the image with --pull=never

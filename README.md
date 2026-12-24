@@ -75,10 +75,13 @@ runtime repository digest. `--image-load-max-bytes` bounds the archive (4 GiB
 by default).
 
 `docker image save` re-reads only the recorded immutable manifest digest and
-streams a Docker-save archive (`manifest.json` plus config and layers). It
-never resolves a mutable user tag at save time. Saving requires a pulled,
-loaded, or built image that has a recorded registry digest; images with only a
-local tag are rejected with 409.
+streams a hybrid archive containing the Docker-save `manifest.json` plus a
+complete OCI image layout (`oci-layout`, `index.json`, and content-addressed
+blobs). It never resolves a mutable user tag at save time. Saving requires a
+pulled, loaded, or built image that has a recorded registry digest; images with
+only a local tag are rejected with 409. The checked-in two-daemon scenario also
+verifies every OCI manifest, config, and layer blob against its descriptor
+digest and size.
 
 `docker image push <repository>:<tag>` follows the same immutable-source rule:
 dink re-reads the recorded manifest digest and writes it to the requested

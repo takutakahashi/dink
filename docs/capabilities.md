@@ -19,14 +19,16 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   the tag to the newest image while the previous image ID remained
   inspectable. Repository-prefix isolation across namespaces and recreated
   instances is unit-tested only.
-- `docker image save` to a Docker-save archive with `manifest.json`, then
+- `docker image save` to a hybrid Docker-save archive with `manifest.json` and
+  a complete OCI image layout (`oci-layout`, `index.json`, and blobs), then
   `docker image load` of that archive into a second daemon with a different
-  scope. The second daemon could not inspect the source image before import,
-  then loaded the same Docker config ID and ran the custom file contents with
-  `--pull=never`. Both daemons removed only their own tag. A checked-in
-  two-daemon scenario is `e2e/image-save.sh`. Multi-name selection, deduplication
-  by image ID, and credential lookup for a private runtime registry are
-  unit-tested only.
+  scope. The OCI index descriptor and every referenced manifest, config, and
+  layer blob are checked for their recorded SHA-256 digest and size. The second
+  daemon could not inspect the source image before import, then loaded the same
+  Docker config ID and ran the custom file contents with `--pull=never`. Both
+  daemons removed only their own tag. A checked-in two-daemon scenario is
+  `e2e/image-save.sh`. Multi-name selection, deduplication by image ID, and
+  credential lookup for a private runtime registry are unit-tested only.
 - `docker image push` to a nested repository with a non-latest tag, including
   Docker CLI's repository-in-path plus `tag` query convention. The pushed
   digest was pullable and runnable, the tag was absent from a second dink
@@ -509,10 +511,11 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   `/nodes`, `/tasks`) return Docker's standard 503 not-a-manager response.
   `GET /plugins` returns the empty installed set and plugin inspect returns
   404; installing, enabling, disabling, or removing plugins is unsupported.
-  There is no OCI-layout or
-  multi-platform image export yet. `GET /images/get` emits Docker-save
-  `manifest.json` archives, not an OCI image layout, and it requires a recorded
-  immutable registry digest.
+  `GET /images/get` emits a hybrid Docker-save archive containing both
+  `manifest.json` for Docker clients and an OCI image layout with
+  `oci-layout`, `index.json`, and content-addressed blobs. It requires a
+  recorded immutable registry digest; multi-platform export beyond the
+  selected immutable image is not implemented.
 - `docker create` from a local image that was never pulled or loaded through
   dink is not supported. Images must come from a registry pull or a configured
   `/images/load` registry handoff.
