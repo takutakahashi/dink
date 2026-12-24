@@ -132,6 +132,33 @@ pass "direct docker exec reads scoped resolv.conf"
 docker top "$CLIENT_ID" -ef 2>/dev/null | grep -q 'sh' || fail "docker top did not list the workload process"
 pass "docker top lists workload processes"
 
+if command -v curl >/dev/null && command -v jq >/dev/null; then
+  case "$DOCKER_HOST" in
+    unix://*)
+      TOP_REQUEST=(--unix-socket "${DOCKER_HOST#unix://}" "http://localhost/v1.53/containers/$CLIENT_ID/top?ps_args=-ef")
+      ;;
+    tcp://*)
+      TOP_REQUEST=("http://${DOCKER_HOST#tcp://}/v1.53/containers/$CLIENT_ID/top?ps_args=-ef")
+      ;;
+    *)
+      TOP_REQUEST=()
+      skip "raw /top shape check: unsupported DOCKER_HOST"
+      ;;
+  esac
+  if [[ "${#TOP_REQUEST[@]}" -gt 0 ]]; then
+    curl --silent --show-error --max-time 30 "${TOP_REQUEST[@]}" | jq -e '
+      (.Titles | type == "array" and length > 1 and all(.[]; type == "string")) and
+      (.Titles | length) as $fields |
+      (.Processes | type == "array" and length > 0 and
+        all(.[]; type == "array" and length == $fields and all(.[]; type == "string"))) and
+      any(.Processes[]; any(.[]; contains("sh")))
+    ' >/dev/null || fail "raw /top?ps_args=-ef did not return equal-width Titles/Processes rows"
+    pass "raw /top?ps_args=-ef returns equal-width Titles/Processes rows"
+  fi
+else
+  skip "raw /top shape check: curl and jq are not both available"
+fi
+
 docker exec "$CLIENT_ID" wget -qO- http://web:8080/ | grep -q compose-ready || fail "short service name did not answer"
 pass "direct docker exec resolves short service alias"
 

@@ -25,6 +25,7 @@ scenarios:
       - short-lived docker run --rm removes its container record
       - with kubectl, its Pod and PVC disappear so docker volume rm frees the name
       - docker top lists a process from the owned Kubernetes Pod
+      - raw GET /top?ps_args=-ef returns Docker-shaped Titles/Processes with equal-width string rows
       - compose run -T --rm --no-deps attach-before-start
       - compose exec -T with closed and piped stdin
       - compose down keeps volume

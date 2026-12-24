@@ -301,8 +301,10 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   returns Docker-shaped `Titles`/`Processes` arrays. It requires the image to
   provide `ps`; missing commands and output over 1 MiB are reported explicitly.
   The row-shape fix (pad every row to `len(Titles)`, keep command plus arguments
-  in the final cell, and filter the probe `ps`) is unit-tested, and the checked-in
-  `e2e/run.sh` `docker top` assertion is live-verified.
+  in the final cell, and filter the probe `ps`) is unit-tested. The checked-in
+  `e2e/run.sh` lifecycle is live-verified for both the CLI `docker top` output
+  and the raw `GET /top?ps_args=-ef` response, which must return
+  `Titles`/`Processes` with the same number of string cells per row.
 - Private-registry pull with registry credentials kept in a namespaced
   Kubernetes Secret (never a ConfigMap). Anonymous public pull is live-verified;
   this credentialed path is unit-tested only.
