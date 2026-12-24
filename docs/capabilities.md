@@ -258,8 +258,10 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   stale or non-numeric version and renames. Only `Labels` are mutable: an update
   may echo the current create-only payload (config `Data`/`Templating`, secret
   `Data`/driver) but a changed payload is rejected with 400. The backing data
-  object must still be owned by this dink instance. Unit-tested; not yet
-  live-verified.
+  object must still be owned by this dink instance. Unit-tested and
+  live-verified on k3s by a raw API probe: secret inspect omits `Spec.Data`,
+  omitted `?version` and changed payloads return 400, a label-only update bumps
+  the version with 200, and a stale version returns 400.
 - Owned DNS ConfigMap compare-and-update retries Kubernetes resourceVersion
   conflicts; a forced-conflict-then-success regression verifies that the retry
   reconciles the desired hosts data without losing instance ownership.
