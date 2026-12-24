@@ -380,8 +380,12 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   OCI top-level author for commit, pull, and build records. Committing a stopped
   container returns 501 because dink does not retain a stopped Pod filesystem.
   The container image must provide `tar`.
-  Requires `--registry-push`; the create/tag/push path and the exposed OCI
-  author are live-verified against the external registry handoff.
+  Requires `--registry-push`. A k3s live probe verified that `--no-pause`
+  commit retains the author and a `sha256:` config ID, that `--pull=never`
+  runs the committed rootfs, and that `docker image save` omits named-volume,
+  tmpfs, and kubelet-generated `/etc` files while keeping the rootfs sentinel.
+  The same probe verified that a raw commit of a stopped container returns
+  HTTP 501. These checks are now checked in as `e2e/commit.sh`.
 - Push authentication from an explicitly configured static Docker config file,
   with no ambient Docker config or credential-helper execution. Non-loopback
   pushes require authentication; anonymous push is accepted only for loopback

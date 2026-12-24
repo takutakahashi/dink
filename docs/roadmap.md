@@ -65,9 +65,10 @@ The following Docker Engine API families remain incomplete or unsupported:
   cgroup freezer or an injected workload supervisor; the paused inspect/list
   shape and exec 409 rejection are unit-tested for that future runtime.
   Streaming stats is implemented through the optional configured Kubernetes
-  metrics source and live-verified; `POST /commit` is implemented for running
-  containers with the registry image handoff, but cannot commit a stopped
-  container because no filesystem is retained.
+  metrics source and live-verified; `POST /commit` is implemented and
+  live-verified for running containers with the registry image handoff,
+  including mount and kubelet-generated-file exclusions, but cannot commit a
+  stopped container because no filesystem is retained.
 - Container archive/copy and `GET /containers/{id}/export` support running
   containers only and require `tar` in the container image. Export streams a
   `tar -C / -cf - .` archive from the owned Pod and returns an explicit 500 if

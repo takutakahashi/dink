@@ -267,6 +267,32 @@ filesystem; the script verifies that this path fails explicitly. The full
 scenario, including directory contents, existing local destinations, gzip
 upload, and export exclusions, is live-verified.
 
+## Container commit
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+export DINK_E2E_COMMIT_REPOSITORY=127.0.0.1:5000/dink   # or DINK_E2E_PUSH_REPOSITORY
+./e2e/commit.sh
+```
+
+The daemon needs a working `--registry-push` handoff, and kubelet must be able
+to pull the resulting runtime image (a separate `--registry-runtime` is
+allowed). Use `--registry-allow-http` only with a disposable test registry.
+`DINK_E2E_COMMIT_REPOSITORY` (or `DINK_E2E_PUSH_REPOSITORY`) names that
+registry base; the scenario appends a unique `commit-proof` repository and
+tag. The container image must provide `tar`.
+
+The scenario starts a BusyBox container with a named volume and tmpfs, writes
+a rootfs sentinel plus sentinels through both mounts, and commits with
+`--no-pause`. It checks the returned `sha256:` config ID, the inspect Author,
+and a `RepoDigest` carrying the manifest digest separately from the config ID.
+It runs the result with `--pull=never`, then extracts the saved layer and
+requires the rootfs file while rejecting the volume, tmpfs, and
+kubelet-generated `/etc/hosts`, `/etc/hostname`, and `/etc/resolv.conf`
+members. Finally it stops the container and issues a raw v1.53 commit, which
+must return 501 with the non-retained-filesystem explanation. The equivalent
+probe was live-verified on k3s; the script requires `jq`, `tar`, and `curl`.
+
 ## Container kill signals
 
 ```bash

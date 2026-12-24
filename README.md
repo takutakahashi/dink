@@ -235,8 +235,11 @@ name-based ownership resolution remain unit-tested only.
 configured registry handoff. Its rootfs archive uses the same mount and
 pseudo-filesystem exclusions as `docker export`, including kubelet-generated
 `/etc/hosts`, `/etc/hostname`, and `/etc/resolv.conf`. The container image
-must provide `tar`. Committing a stopped container is not supported; this
-endpoint is unit-tested, not yet live-verified.
+must provide `tar`. Committing a stopped container is not supported and returns
+501 because dink retains no stopped filesystem. `e2e/commit.sh` reproduces the
+live-verified commit path: author and config ID retention, running the
+committed rootfs with `--pull=never`, the saved-layer exclusions, and the
+stopped-container 501.
 
 Plain writable, bidirectional, and live host binds are rejected. An operator
 can opt into live read/write semantics without `hostPath` by mounting one

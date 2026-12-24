@@ -98,6 +98,43 @@ scenarios:
       explicit-root `copyUIDGID`; this scenario does not exercise those flags,
       and non-root or name-based ownership resolution remain pending.
 
+  - name: container-commit
+    entrypoint: e2e/commit.sh
+    timeout_seconds: 300
+    prerequisites:
+      dink: >-
+        running daemon with a working --registry-push handoff; kubelet can pull
+        the runtime repository (a separate --registry-runtime is allowed)
+      registry: >-
+        daemon-reachable push registry; plain HTTP requires the explicit
+        --registry-allow-http test-only flag
+      client: docker CLI, curl, jq, tar
+      image: image with tar in PATH (default busybox:1.37)
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_COMMIT_REPOSITORY: >-
+          required registry base configured on the daemon, for example
+          127.0.0.1:5000/dink; DINK_E2E_PUSH_REPOSITORY is accepted as a
+          fallback
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+    covers:
+      - docker commit --no-pause returns a sha256 config ID and retains the OCI author
+      - the committed record keeps the manifest digest separate from the config ID
+      - docker run --pull=never starts the committed rootfs with exact content
+      - the saved rootfs layer contains the rootfs sentinel
+      - the saved layer omits named-volume and tmpfs content
+      - the saved layer omits kubelet-generated /etc/hosts, /etc/hostname, and /etc/resolv.conf
+      - raw v1.53 commit of the stopped container returns 501 with a non-retained-filesystem reason
+    cleanup:
+      - removes only the scenario container, named volume, image tag, and temporary directory
+    note: >-
+      Live-verified on k3s with an equivalent probe: --no-pause commit retained
+      the author and sha256 ID, --pull=never ran the committed rootfs sentinel,
+      the saved layer excluded named-volume, tmpfs, and kubelet-generated /etc
+      members, and the stopped raw commit returned 501. docker pause is not
+      supported for a PID-1 workload, so the client must pass --no-pause.
+
   - name: container-kill-signal
     entrypoint: e2e/kill-signal.sh
     timeout_seconds: 180
