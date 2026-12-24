@@ -443,7 +443,7 @@ func TestContainerArchiveUploadCopyUIDGIDRewritesHeaders(t *testing.T) {
 	engine, _, _ := newTestEngine(t, nil)
 	container := engine.testContainer(t, "container-archive-owner", "archive-owner", nil, "")
 	container.Config.User = "1234:2345"
-	if _, err := engine.store(context.Background(), "container", container.Name, container); err != nil {
+	if err := engine.updateRecord(context.Background(), mustRecord(t, engine, "container", container.Name), container); err != nil {
 		t.Fatal(err)
 	}
 	pod := addArchiveTestPod(t, engine, container)
@@ -490,7 +490,7 @@ func TestContainerArchiveUploadCopyUIDGIDRequiresShell(t *testing.T) {
 	engine, _, _ := newTestEngine(t, nil)
 	container := engine.testContainer(t, "container-archive-owner-missing", "archive-owner-missing", nil, "")
 	container.Config.User = "1000:1000"
-	if _, err := engine.store(context.Background(), "container", container.Name, container); err != nil {
+	if err := engine.updateRecord(context.Background(), mustRecord(t, engine, "container", container.Name), container); err != nil {
 		t.Fatal(err)
 	}
 	addArchiveTestPod(t, engine, container)

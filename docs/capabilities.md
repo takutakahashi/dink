@@ -603,9 +603,12 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   explicit 500 when the image has no `tar`; it never reads the daemon or node
   filesystem. Stop deletes the backing Pod, so `docker cp` or `docker export`
   from a stopped container has no retained filesystem and fails explicitly.
-  Upload rejects symlinks and hardlinks; `noOverwriteDirNonDir` and
-  `copyUIDGID` are accepted but not enforced. These are compatibility gaps, not
-  silent fallbacks.
+  Upload rejects symlinks and hardlinks. `noOverwriteDirNonDir` is enforced by
+  an in-container pre-extraction type check, and `copyUIDGID` resolves the
+  container's effective user (config or image default) and rewrites tar
+  ownership. Preflight and ownership lookup run through `/bin/sh`; images
+  without it fail explicitly with 501. These flag paths are unit-tested,
+  pending live k3s verification.
 - Kubernetes attach/log streams do not preserve stdout/stderr separation when
   the attach-before-start path falls back to logs; combined output is emitted
   on the stdout stream. TTY streams are raw and non-TTY exec streams are

@@ -214,8 +214,12 @@ a private staging file, fully validated before extraction, and then replayed as
 plain tar. Archives reject absolute paths, traversal, symlinks, hardlinks,
 devices, and FIFOs. The container image must include `tar`.
 Stopped-container copy is not supported because stop deletes the Pod and keeps
-no filesystem snapshot; `noOverwriteDirNonDir` and `copyUIDGID` are accepted but
-not enforced.
+no filesystem snapshot. The running-only copy path enforces
+`noOverwriteDirNonDir` with an in-container pre-extraction check and implements
+`copyUIDGID` by resolving the container's effective user (container config or
+image default) and rewriting extracted tar ownership. Preflight and
+ownership lookup run through `/bin/sh`; images without it fail explicitly
+with 501. These flag paths are unit-tested, pending a live k3s copy scenario.
 
 `docker commit` is implemented for running containers and requires the
 configured registry handoff. Its rootfs archive uses the same mount and

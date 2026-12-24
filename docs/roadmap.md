@@ -53,9 +53,9 @@ The following Docker Engine API families remain incomplete or unsupported:
   containers only and require `tar` in the container image. Export streams a
   `tar -C / -cf - .` archive from the owned Pod and returns an explicit 500 if
   the image has no `tar`. Stop deletes the backing Pod, so there is no retained
-  stopped filesystem to copy or export. Upload rejects symlinks and hardlinks,
-  and the Docker `noOverwriteDirNonDir`/`copyUIDGID` flags are accepted but not
-  enforced.
+  stopped filesystem to copy or export. Upload rejects symlinks and hardlinks.
+  The Docker `noOverwriteDirNonDir` and `copyUIDGID` flags have unit-tested
+  implementations; live k3s coverage is still pending.
 - Registry search. Docker-save image export (`GET /images/get`) and
   `POST /images/{name}/push` are implemented for images with a recorded
   immutable digest; nested-repository push was live-verified on k3s.
