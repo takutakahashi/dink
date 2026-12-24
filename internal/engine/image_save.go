@@ -377,7 +377,7 @@ func imageManifestReference(image ImageRecord) (name.Reference, error) {
 			return parsed, nil
 		}
 	}
-	return nil, fail(409, "image %s has no immutable registry manifest digest; image save is available only for pulled, loaded, or built images", image.ID)
+	return nil, fail(409, "image %s has no immutable registry manifest digest; registry-backed operations require a pulled, loaded, or built image", image.ID)
 }
 
 func (e *Engine) imageSaveRegistryAuth(ctx context.Context, image ImageRecord, reference name.Reference) (authn.Authenticator, error) {

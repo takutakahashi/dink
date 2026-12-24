@@ -82,9 +82,13 @@ The following Docker Engine API families remain incomplete or unsupported:
   live-verified on k3s, as are the raw archive `HEAD`/`GET` response shape and
   the stopped-container `409`; non-root and name-based ownership resolution
   remain unit-tested only.
-- Registry search. Docker-save image export (`GET /images/get`) and
-  `POST /images/{name}/push` are implemented for images with a recorded
-  immutable digest; nested-repository push was live-verified on k3s.
+- Registry search and distribution metadata. Docker-save image export
+  (`GET /images/get`) and `POST /images/{name}/push` are implemented for images
+  with a recorded immutable digest; nested-repository push was live-verified on
+  k3s. `GET /distribution/{name}/json` resolves named repository/tags directly
+  against the registry and reports every platform in an index or the platform
+  recorded in a single manifest; it is unit-tested and has a checked-in live
+  scenario, while registry search itself is still missing.
 - `docker import` accepts a local filesystem archive on stdin in identity,
   gzip, bzip2, xz, or zstd form and requires the configured registry handoff.
   Bzip2 and xz are decoded into a bounded identity-tar staging file before

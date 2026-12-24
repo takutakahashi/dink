@@ -342,6 +342,22 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   supervisor against a disposable registry, including a nested non-latest tag,
   the returned digest, cross-scope absence before pull, pull/run with the same
   image ID, and preservation of the source tag after destination removal.
+- `GET /distribution/{name}/json` resolves a repository/tag directly against
+  the registry on every call and returns the descriptor media type, immutable
+  digest, and size together with the platforms recorded by the registry. A
+  multi-platform index contributes every child descriptor with its OS,
+  architecture, variant, OS version, and OS features; a single manifest
+  contributes the platform recorded in its image configuration. Named
+  references never fall back to local tag records, so a locally shadowed or
+  unpulled tag still reports the registry state. A request naming a full or
+  abbreviated Docker image ID uses that record's immutable manifest digest.
+  `X-Registry-Auth` is honored when present and malformed values are ignored
+  for Docker compatibility, and the same explicit plaintext-registry policy as
+  the other registry paths applies. Unit-tested with a multi-platform index, a
+  locally shadowed tag, full/short image IDs, authenticated and anonymous
+  registries, malformed auth, plain-HTTP refusal, and error mapping. The
+  checked-in `e2e/distribution.sh` scenario covers registry-direct tag
+  resolution, image-ID resolution, malformed auth, and an unknown tag.
 - `POST /images/load` accepts both Docker-save archives (manifest.json)
   and OCI image-layout archives (index.json + oci-layout), parses them without
   extracting members, rejects unsafe paths/links/unsupported tar members,

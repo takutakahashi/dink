@@ -657,6 +657,39 @@ scenarios:
       cross-scope absence before pull, pull/run with the same image ID, and
       preservation of the source tag after removing the pushed destination.
 
+  - name: image-distribution-metadata
+    entrypoint: e2e/distribution.sh
+    timeout_seconds: 300
+    prerequisites:
+      dink: running daemon configured with a reachable push registry
+      registry: >-
+        repository base supplied in DINK_E2E_PUSH_REPOSITORY; loopback HTTP is
+        acceptable only for a disposable test registry
+      client: docker CLI, curl, jq
+      image: >-
+        single-platform image matching DINK_E2E_DISTRIBUTION_PLATFORM
+        (default busybox:1.37 on linux/amd64)
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_PUSH_REPOSITORY: required, for example 127.0.0.1:5000/dink
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+        DINK_E2E_DISTRIBUTION_PLATFORM: optional, default linux/amd64
+        DINK_E2E_DISTRIBUTION_TAG: optional, default a unique tag
+    covers:
+      - a pushed nested tag resolves through GET /distribution/{name}/json after the local tag is removed
+      - the descriptor digest, media type, and size match the pushed manifest
+      - Platforms reports the platform recorded in the image configuration
+      - malformed X-Registry-Auth is ignored for Docker compatibility
+      - full and 12-character image IDs resolve to the recorded immutable manifest digest
+      - an unknown tag returns 404 with Docker's No such image message
+    cleanup:
+      - removes only the scenario tag and temporary directory
+    note: >-
+      Unit tests cover a multi-platform index (all children with variant, OS
+      version, and OS features), a locally shadowed tag, plain-HTTP refusal,
+      authenticated registries, and registry error mapping.
+
   - name: multi-platform-image-selection
     entrypoint: e2e/platform.sh
     timeout_seconds: 300

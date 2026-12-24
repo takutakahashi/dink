@@ -158,6 +158,29 @@ credentials (anonymous is suitable only for a disposable loopback test
 registry). The supervisor verified the scenario live on k3s with a disposable
 registry, including the nested non-latest tag and source-tag preservation.
 
+## Registry distribution metadata
+
+`distribution.sh` pushes a single-platform image to a nested repository, then
+removes the local tag and asks `GET /distribution/{name}/json` for that tag.
+The endpoint must resolve the repository directly against the registry, so the
+response carries the pushed manifest digest, media type, size, and the platform
+recorded in the image configuration. It also requests the same manifest by full
+and 12-character image ID and checks that both map to the recorded immutable
+digest. A malformed `X-Registry-Auth` must be ignored, and an unknown tag must
+return `404` with Docker's `No such image` message.
+
+```bash
+DOCKER_HOST=unix:///tmp/dink.sock \
+DINK_E2E_PUSH_REPOSITORY=127.0.0.1:5000/dink \
+./e2e/distribution.sh
+```
+
+The daemon needs its normal `--registry-push` handoff for the destination
+registry, and plain HTTP requires the explicit test-only
+`--registry-allow-http` flag. Multi-platform indexes (all children, with
+variant, OS version, and OS features) are covered by unit tests because the
+scenario deliberately pushes a single-platform image.
+
 ## Published ports
 
 ```bash
