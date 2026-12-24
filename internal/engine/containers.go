@@ -248,7 +248,7 @@ func (e *Engine) createContainer(w http.ResponseWriter, r *http.Request) error {
 	if _, err := e.store(r.Context(), "container", name, record); err != nil {
 		return err
 	}
-	e.emit("container", "create", id, map[string]string{"name": name, "image": cfg.Image})
+	e.emitContainer("create", record, nil)
 	jsonResponse(w, 201, object{"Id": id, "Warnings": []string{}})
 	return nil
 }
@@ -882,7 +882,7 @@ func (e *Engine) start(ctx context.Context, record *core.ConfigMap, c ContainerR
 	if err != nil {
 		return err
 	}
-	e.emit("container", "start", c.ID, map[string]string{"name": c.Name, "image": c.Config.Image})
+	e.emitContainer("start", c, nil)
 	if err := e.waitForStart(ctx, created); err != nil {
 		return err
 	}
@@ -1086,7 +1086,7 @@ func (e *Engine) removeContainerResources(ctx context.Context, record *core.Conf
 		if err := e.removeRecord(ctx, record); err != nil {
 			return err
 		}
-		e.emit("container", "destroy", c.ID, map[string]string{"name": c.Name})
+		e.emitContainer("destroy", c, nil)
 		return nil
 	}
 	pod, err := e.podFor(ctx, c)
@@ -1140,7 +1140,7 @@ func (e *Engine) removeContainerResources(ctx context.Context, record *core.Conf
 	if err := e.removeRecord(ctx, record); err != nil {
 		return err
 	}
-	e.emit("container", "destroy", c.ID, map[string]string{"name": c.Name})
+	e.emitContainer("destroy", c, nil)
 	return nil
 }
 
@@ -1242,7 +1242,7 @@ func (e *Engine) stop(ctx context.Context, record *core.ConfigMap, c ContainerRe
 		joinerExit = 137
 	}
 	e.markGroupJoinersStopped(ctx, c.ID, joinerExit)
-	e.emit("container", "stop", c.ID, map[string]string{"name": c.Name})
+	e.emitContainer("stop", c, nil)
 	if c.DNSZoneID != "" {
 		if err := e.syncDNSForContainer(ctx, c); err != nil {
 			e.logf("sync DNS after stop %s: %v", c.Name, err)
@@ -1463,7 +1463,7 @@ func (e *Engine) renameContainer(w http.ResponseWriter, r *http.Request) error {
 	if err := e.updateRecord(r.Context(), record, c); err != nil {
 		return err
 	}
-	e.emit("container", "rename", c.ID, map[string]string{"name": name, "oldName": previous})
+	e.emitContainer("rename", c, map[string]string{"oldName": previous})
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

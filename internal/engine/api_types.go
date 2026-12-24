@@ -329,19 +329,22 @@ type NetworkRecord struct {
 }
 
 type ExecRecord struct {
-	ID           string    `json:"ID"`
-	ContainerID  string    `json:"ContainerID"`
-	Created      time.Time `json:"Created"`
-	Cmd          []string  `json:"Cmd"`
-	Env          []string  `json:"Env,omitempty"`
-	WorkingDir   string    `json:"WorkingDir,omitempty"`
-	User         string    `json:"User,omitempty"`
-	Tty          bool      `json:"Tty"`
-	AttachStdin  bool      `json:"AttachStdin"`
-	AttachStdout bool      `json:"AttachStdout"`
-	AttachStderr bool      `json:"AttachStderr"`
-	Running      bool      `json:"Running"`
-	ExitCode     *int      `json:"ExitCode,omitempty"`
+	ID            string            `json:"ID"`
+	ContainerID   string            `json:"ContainerID"`
+	ContainerName string            `json:"ContainerName,omitempty"`
+	Image         string            `json:"Image,omitempty"`
+	Labels        map[string]string `json:"Labels,omitempty"`
+	Created       time.Time         `json:"Created"`
+	Cmd           []string          `json:"Cmd"`
+	Env           []string          `json:"Env,omitempty"`
+	WorkingDir    string            `json:"WorkingDir,omitempty"`
+	User          string            `json:"User,omitempty"`
+	Tty           bool              `json:"Tty"`
+	AttachStdin   bool              `json:"AttachStdin"`
+	AttachStdout  bool              `json:"AttachStdout"`
+	AttachStderr  bool              `json:"AttachStderr"`
+	Running       bool              `json:"Running"`
+	ExitCode      *int              `json:"ExitCode,omitempty"`
 }
 
 type Event struct {

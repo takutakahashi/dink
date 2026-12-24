@@ -88,7 +88,7 @@ func (e *Engine) killContainer(w http.ResponseWriter, r *http.Request) error {
 		}
 		return fail(500, "container kill command failed: %s", message)
 	}
-	e.emit("container", "kill", c.ID, map[string]string{"name": c.Name, "signal": strconv.Itoa(signal)})
+	e.emitContainer("kill", c, map[string]string{"signal": strconv.Itoa(signal)})
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

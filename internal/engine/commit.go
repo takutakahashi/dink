@@ -91,7 +91,7 @@ func (e *Engine) commitContainer(w http.ResponseWriter, r *http.Request) error {
 	if err := e.upsertImage(r.Context(), image); err != nil {
 		return err
 	}
-	e.emit("container", "commit", c.ID, map[string]string{
+	e.emitContainer("commit", c, map[string]string{
 		"imageID": image.ID, "imageRef": image.Ref, "comment": comment,
 	})
 	jsonResponse(w, http.StatusCreated, object{"Id": image.ID})

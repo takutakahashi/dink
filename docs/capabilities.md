@@ -227,7 +227,13 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
 
 ## Implemented with unit tests (live status noted per item)
 - `docker events` streaming (filtered event subscriptions, slow-consumer drop
-  behavior).
+  behavior). Filter matching follows the Docker daemon: `event` is exact unless
+  the query names `health_status`, `exec_create`, or `exec_start` (then prefix
+  matches), object filters match the actor ID or name by prefix, `image`
+  matches the ID/name and tag-stripped variants, and repeated `label` filters
+  must all match. Container events carry the container labels, and exec
+  lifecycle events use Docker's `exec_create: <cmd>`, `exec_start: <cmd>`, and
+  `exec_die` actions.
 - Detached exec stdout/stderr frame capture (attached and non-interactive exec
   are live-verified).
 - `docker logs --follow`, `--since`, `--until`, `--tail`, `--timestamps`

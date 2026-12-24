@@ -552,7 +552,7 @@ func (e *Engine) startGroupMember(ctx context.Context, record *core.ConfigMap, c
 		_ = e.closeGroupGate(context.WithoutCancel(ctx), pod, c.kubeContainer(), true)
 		return err
 	}
-	e.emit("container", "start", c.ID, map[string]string{"name": c.Name, "image": c.Config.Image})
+	e.emitContainer("start", c, nil)
 	if c.AutoRemove {
 		go e.autoRemove(pod, c.ID, c.StartGeneration, c.kubeContainer())
 	}
@@ -620,7 +620,7 @@ wait:
 	if err := e.updateRecord(ctx, record, c); err != nil {
 		return err
 	}
-	e.emit("container", "stop", c.ID, map[string]string{"name": c.Name})
+	e.emitContainer("stop", c, nil)
 	return nil
 }
 

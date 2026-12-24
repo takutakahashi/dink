@@ -59,6 +59,27 @@ func (e *Engine) emit(kind, action, id string, attributes map[string]string) {
 	}
 }
 
+// emitContainer records a container event with Docker's actor attributes:
+// the name and image plus the container's labels. Docker copies labels into
+// the event attributes, which is what a --filter label=... query matches.
+// Extra values, such as a signal or old name, take precedence.
+func (e *Engine) emitContainer(action string, c ContainerRecord, extra map[string]string) {
+	attributes := make(map[string]string, len(c.Config.Labels)+len(extra)+2)
+	for key, value := range c.Config.Labels {
+		attributes[key] = value
+	}
+	if c.Config.Image != "" {
+		attributes["image"] = c.Config.Image
+	}
+	if c.Name != "" {
+		attributes["name"] = c.Name
+	}
+	for key, value := range extra {
+		attributes[key] = value
+	}
+	e.emit("container", action, c.ID, attributes)
+}
+
 func (e *Engine) subscribeEvents() chan Event {
 	subscriber := make(chan Event, 128)
 	e.eventMu.Lock()
@@ -112,29 +133,6 @@ func (e *Engine) eventsHandler(w http.ResponseWriter, r *http.Request) error {
 			_ = controller.Flush()
 		}
 	}
-}
-
-func matchEvent(event Event, filters filterSet) bool {
-	if len(filters) == 0 {
-		return true
-	}
-	if !matchesAny(filters["type"], func(value string) bool { return value == event.Type }) {
-		return false
-	}
-	if !matchesAny(filters["event"], func(value string) bool { return value == event.Action }) {
-		return false
-	}
-	if !matchesAny(filters["container"], func(value string) bool {
-		return strings.HasPrefix(event.Actor.ID, value) || strings.Contains(event.Actor.Attributes["name"], value)
-	}) {
-		return false
-	}
-	if !matchesAny(filters["image"], func(value string) bool {
-		return strings.Contains(event.Actor.Attributes["image"], value)
-	}) {
-		return false
-	}
-	return true
 }
 
 // parseDockerTime accepts the encodings the Docker CLI sends for
@@ -692,11 +690,12 @@ func (e *Engine) createExec(w http.ResponseWriter, r *http.Request) error {
 		ID: newID(), ContainerID: c.ID, Created: time.Now().UTC(), Cmd: request.Cmd, Env: request.Env,
 		WorkingDir: request.WorkingDir, User: request.User, Tty: request.Tty,
 		AttachStdin: request.AttachStdin, AttachStdout: request.AttachStdout, AttachStderr: request.AttachStderr,
+		ContainerName: c.Name, Image: c.Config.Image, Labels: c.Config.Labels,
 	}
 	if _, err := e.store(r.Context(), "exec", exec.ID, exec); err != nil {
 		return err
 	}
-	e.emit("exec", "create", exec.ID, map[string]string{"execID": exec.ID, "container": c.ID})
+	e.emitContainer(execAction("exec_create", exec.Cmd), c, map[string]string{"execID": exec.ID})
 	jsonResponse(w, 201, object{"Id": exec.ID})
 	return nil
 }
@@ -752,6 +751,7 @@ func (e *Engine) startExec(w http.ResponseWriter, r *http.Request) error {
 	if err := e.updateRecord(r.Context(), record, exec); err != nil {
 		return err
 	}
+	e.emitContainer(execAction("exec_start", exec.Cmd), c, map[string]string{"execID": exec.ID})
 	if request.Detach {
 		go func() {
 			code, runErr := e.runtime.Exec(context.Background(), execRequest)
@@ -808,6 +808,18 @@ func (e *Engine) finishExec(exec ExecRecord, code int, runErr error) {
 	if err := e.updateRecord(context.Background(), record, exec); err != nil {
 		e.logf("update exec %s: %v", exec.ID, err)
 	}
+	e.emitContainer("exec_die", ContainerRecord{
+		ID:     exec.ContainerID,
+		Name:   exec.ContainerName,
+		Config: ContainerConfig{Image: exec.Image, Labels: exec.Labels},
+	}, map[string]string{"execID": exec.ID, "exitCode": strconv.Itoa(code)})
+}
+
+// execAction renders the Docker action string for exec lifecycle events,
+// which embed the command after the action name (for example
+// "exec_create: sh -c true") so that the CLI's fuzzy event filter matches.
+func execAction(prefix string, cmd []string) string {
+	return prefix + ": " + strings.Join(cmd, " ")
 }
 
 func (e *Engine) removeExecRecords(ctx context.Context, containerID string) error {
@@ -909,7 +921,7 @@ func (e *Engine) pruneContainers(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 			deleted = append(deleted, c.ID)
-			e.emit("container", "destroy", c.ID, map[string]string{"name": c.Name})
+			e.emitContainer("destroy", c, nil)
 			continue
 		}
 		if pod != nil && e.stateFor(r.Context(), c, pod).Running {
@@ -935,7 +947,7 @@ func (e *Engine) pruneContainers(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		deleted = append(deleted, c.ID)
-		e.emit("container", "destroy", c.ID, map[string]string{"name": c.Name})
+		e.emitContainer("destroy", c, nil)
 	}
 	jsonResponse(w, 200, object{"ContainersDeleted": deleted, "SpaceReclaimed": 0})
 	return nil

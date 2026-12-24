@@ -168,7 +168,7 @@ func (e *Engine) setPaused(ctx context.Context, record *core.ConfigMap, c *Conta
 		}
 		return err
 	}
-	e.emit("container", action, c.ID, map[string]string{"name": c.Name})
+	e.emitContainer(action, *c, nil)
 	return nil
 }
 
