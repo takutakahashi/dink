@@ -917,3 +917,14 @@ scenarios:
       unknown-key rejection. The ancestor filter matches the recorded container
       image ID directly; dink does not retain a local image parent graph, so an
       ancestor reached only through a derived image does not match.
+
+  - name: container-image-smoke
+    entrypoint: e2e/image-smoke.sh
+    timeout_seconds: 900
+    prerequisites:
+      client: Docker CLI with Buildx and a Docker daemon on linux/amd64
+    covers:
+      - builds the daemon image from the repository Dockerfile
+      - executes the packaged dink entrypoint with --help
+    cleanup:
+      - removes the temporary image tag
