@@ -55,10 +55,12 @@ restart the affected daemon afterwards so it adopts the recreated generation.
 
 The following Docker Engine API families remain incomplete or unsupported:
 
-- Container diff, pause/unpause, and in-place update. Streaming stats is
-  implemented through the optional configured Kubernetes metrics source and
-  live-verified; `POST /commit` is implemented for running containers with the
-  registry image handoff, but cannot commit a stopped container because no
+- Container diff and in-place update. `pause`/`unpause` signals
+  `SIGSTOP`/`SIGCONT` to the running workload's visible processes (a
+  request-time snapshot, not a cgroup freeze) and is implemented. Streaming
+  stats is implemented through the optional configured Kubernetes metrics source
+  and live-verified; `POST /commit` is implemented for running containers with
+  the registry image handoff, but cannot commit a stopped container because no
   filesystem is retained.
 - Container archive/copy and `GET /containers/{id}/export` support running
   containers only and require `tar` in the container image. Export streams a

@@ -142,6 +142,7 @@ func (e *Engine) stateFor(ctx context.Context, c ContainerRecord, p *core.Pod) C
 			state.ExitCode = 1
 		}
 	}
+	state.Paused = state.Running && c.Paused
 	return state
 }
 
@@ -839,6 +840,7 @@ func (e *Engine) start(ctx context.Context, record *core.ConfigMap, c ContainerR
 	}
 	c.MountSecrets = podHasMountSecrets(pod)
 	c.StartGeneration++
+	c.Paused = false
 	c.LogTail, c.LogTruncated, c.LogCaptured = nil, false, false
 	if err := e.updateRecord(ctx, record, c); err != nil {
 		return err
@@ -1190,12 +1192,14 @@ func (e *Engine) stop(ctx context.Context, record *core.ConfigMap, c ContainerRe
 	}
 	e.closePublishers(c.ID)
 	state.Status, state.Running, state.Restarting = "exited", false, false
+	state.Paused = false
 	state.ExitCode = 143
 	if grace != nil && *grace == 0 {
 		state.ExitCode = 137
 	}
 	state.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	c.Stopped = &state
+	c.Paused = false
 	c.LogTail, c.LogTruncated, c.LogCaptured = e.captureRetainedLogTail(ctx, pod, c)
 	if err := e.updateRecord(ctx, record, c); err != nil {
 		return err

@@ -863,12 +863,8 @@ func (e *Engine) systemRoutes() {
 	})
 	e.handle("POST /containers/prune", true, e.pruneContainers)
 	e.handle("GET /containers/{id}/stats", false, e.containerStats)
-	e.handle("POST /containers/{id}/pause", true, func(w http.ResponseWriter, r *http.Request) error {
-		return fail(501, "pausing containers is not supported by the Kubernetes runtime")
-	})
-	e.handle("POST /containers/{id}/unpause", true, func(w http.ResponseWriter, r *http.Request) error {
-		return fail(501, "pausing containers is not supported by the Kubernetes runtime")
-	})
+	e.handle("POST /containers/{id}/pause", true, e.containerPause)
+	e.handle("POST /containers/{id}/unpause", true, e.containerUnpause)
 	e.handle("POST /containers/{id}/update", true, func(w http.ResponseWriter, r *http.Request) error {
 		return fail(501, "updating container resources in place is not supported by dink")
 	})

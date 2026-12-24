@@ -252,9 +252,14 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   networks, aliases, and multiple-network membership.
 - Standalone Engine config and secret create/list/inspect/update/delete
   (secret bytes live in Kubernetes Secrets; config bytes live in ConfigMaps).
-  Updates persist a monotonically increasing `Version.Index`, reject a stale
-  `?version=`, reject renames, and require the backing data object to still be
-  owned by this dink instance. Unit-tested; not yet live-verified.
+  Secret inspect matches API v1.53 and never returns the create-only
+  `Spec.Data`; it reports the `file` driver instead. Updates persist a
+  monotonically increasing `Version.Index`, require `?version=`, and reject a
+  stale or non-numeric version and renames. Only `Labels` are mutable: an update
+  may echo the current create-only payload (config `Data`/`Templating`, secret
+  `Data`/driver) but a changed payload is rejected with 400. The backing data
+  object must still be owned by this dink instance. Unit-tested; not yet
+  live-verified.
 - Owned DNS ConfigMap compare-and-update retries Kubernetes resourceVersion
   conflicts; a forced-conflict-then-success regression verifies that the retry
   reconciles the desired hosts data without losing instance ownership.
@@ -362,9 +367,9 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   filesystem. Container configuration is seeded from image defaults and the
   stored container config; `repo`/`tag`, `comment`, `author`, repeated
   `changes`, and an optional body config are honored; image inspect exposes the
-  OCI top-level author for commit, pull, and build records. `pause` is accepted
-  but not performed. Committing a stopped container returns 501 because dink does
-  not retain a stopped Pod filesystem. The container image must provide `tar`.
+  OCI top-level author for commit, pull, and build records. Committing a stopped
+  container returns 501 because dink does not retain a stopped Pod filesystem.
+  The container image must provide `tar`.
   Requires `--registry-push`; the create/tag/push path and the exposed OCI
   author are live-verified against the external registry handoff.
 - Push authentication from an explicitly configured static Docker config file,
@@ -509,7 +514,7 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   are neither injected nor persisted. This path is implemented and unit-tested;
   authenticated live coverage is tracked in `e2e/scenarios/catalog.yaml`.
 - Many official Docker Engine API families remain unimplemented and return
-  501 unless noted: `pause`/`unpause`, in-place
+  501 unless noted: in-place
   `update`, `diff`/`changes`, `checkpoint`, registry `search`,
   Swarm mutations, plugin mutations, volume drivers, and the legacy
   `POST /build` route.
@@ -611,7 +616,13 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   timestamps but remains unit-tested only. Lines emitted during termination
   after the capture runs, or a Pod lost to eviction/OOM before any capture, are
   not recovered.
-- `pause`, `unpause`, and in-place `update` return 501.
+- `pause`/`unpause` signal `SIGSTOP`/`SIGCONT` to the processes visible inside
+  the running workload container and record the paused state; a missing `sh` or
+  `kill` returns 400. This is a snapshot of the processes at request time, not
+  Docker's cgroup freezer: kubelet exec probes or processes spawned concurrently
+  with the request are not frozen. Members of a grouped (shared network)
+  container are rejected with 501 because their gate process tracks member exit.
+  Inspect reports the paused state. Container in-place `update` returns 501.
 - `docker diff`, `docker checkpoint`, Swarm operations, plugin lifecycle
   operations, and volume drivers are not implemented.
   Listing/inspecting the (always empty) plugin set and inactive Swarm reads are

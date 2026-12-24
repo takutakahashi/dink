@@ -211,6 +211,10 @@ type ContainerRecord struct {
 	LogCaptured    bool                     `json:"LogCaptured,omitempty"`
 	AutoRemove     bool                     `json:"AutoRemove,omitempty"`
 	PublishedPorts map[string][]PortBinding `json:"PublishedPorts,omitempty"`
+	// Paused records that the workload processes were stopped with SIGSTOP.
+	// It is cleared on start and stop and only reported while the Pod is
+	// actually running.
+	Paused bool `json:"Paused,omitempty"`
 	// StartGeneration increments on every successful start request. A
 	// background auto-remove watcher is scoped to one generation so a stale
 	// watcher from a previous Pod cannot remove a record after a restart.

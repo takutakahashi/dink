@@ -40,13 +40,16 @@ type ConfigSecretRecord struct {
 }
 
 // ConfigSecretUpdateRequest accepts Docker's ConfigSpec/SecretSpec shape for
-// updates. Data is a pointer so an omitted field can be distinguished from an
-// explicitly empty value.
+// updates. The create-only payload is immutable, so Data/Templating/Driver may
+// echo the current value but cannot change it; only Labels are updated. Data is
+// a pointer so an omitted field can be distinguished from an explicitly empty
+// value, and Templating is kept raw to detect a non-empty value.
 type ConfigSecretUpdateRequest struct {
-	Name   string            `json:"Name"`
-	Data   *string           `json:"Data"`
-	Labels map[string]string `json:"Labels"`
-	Driver struct {
+	Name       string            `json:"Name"`
+	Data       *string           `json:"Data"`
+	Labels     map[string]string `json:"Labels"`
+	Templating json.RawMessage   `json:"Templating"`
+	Driver     struct {
 		Name    string            `json:"Name"`
 		Options map[string]string `json:"Options"`
 	} `json:"Driver"`
@@ -193,14 +196,16 @@ func (e *Engine) inspectSecret(w http.ResponseWriter, r *http.Request) error {
 		return fail(409, "secret data is not owned by this dink instance")
 	}
 	jsonResponse(w, 200, object{"ID": record.ID, "Version": object{"Index": record.Version}, "CreatedAt": record.CreatedAt, "UpdatedAt": record.UpdatedAt,
-		"Spec": object{"Name": record.Name, "Labels": record.Labels, "Data": base64.StdEncoding.EncodeToString(store.Data["data"])}})
+		"Spec": object{"Name": record.Name, "Labels": record.Labels, "Driver": object{"Name": "file", "Options": object{}}}})
 	return nil
 }
 
 // updateConfigVersion implements Docker's versioned config/secret update. The
-// object ID and name are stable; the monotonically increasing Version.Index is
-// bumped only after the backing ConfigMap or Secret has been updated under an
-// ownership check. A caller-supplied version must match the current index.
+// object ID and name are stable and only Labels may change: the create-only
+// payload (config Data/Templating, secret Data) is immutable, and a request may
+// echo the current bytes but not alter them. The monotonic Version.Index is
+// bumped only after the backing object passes the ownership check. The current
+// version is supplied through the required ?version query parameter.
 func (e *Engine) updateConfigVersion(w http.ResponseWriter, r *http.Request, kind string) error {
 	record, current, err := e.findConfigSecret(r.Context(), kind, r.PathValue("id"))
 	if err != nil {
@@ -210,31 +215,33 @@ func (e *Engine) updateConfigVersion(w http.ResponseWriter, r *http.Request, kin
 	if err := decode(w, r, &request); err != nil {
 		return err
 	}
-	if expected := r.URL.Query().Get("version"); expected != "" {
-		parsed, err := strconv.ParseUint(expected, 10, 64)
-		if err != nil {
-			return fail(400, "invalid %s version", kind)
-		}
-		if parsed != current.Version {
-			return fail(400, "update out of sequence")
-		}
+	expected := r.URL.Query().Get("version")
+	if expected == "" {
+		return fail(400, "%s version is required", kind)
 	}
-	if request.Name == "" {
-		request.Name = current.Name
+	parsed, err := strconv.ParseUint(expected, 10, 64)
+	if err != nil {
+		return fail(400, "invalid %s version", kind)
 	}
-	if request.Name != current.Name {
+	if parsed != current.Version {
+		return fail(400, "update out of sequence")
+	}
+	if request.Name != "" && request.Name != current.Name {
 		return fail(400, "renaming %ss is not supported", kind)
 	}
-	var data []byte
+	if len(request.Templating) > 0 && string(request.Templating) != "{}" && string(request.Templating) != "null" {
+		return fail(400, "%s templating is immutable", kind)
+	}
+	if kind == "secret" && request.Driver.Name != "" && request.Driver.Name != "file" {
+		return fail(400, "only the file secret driver is supported")
+	}
+	var provided []byte
 	if request.Data != nil {
 		decoded, err := base64.StdEncoding.DecodeString(*request.Data)
 		if err != nil {
 			return fail(400, "%s data must be base64 encoded", kind)
 		}
-		data = decoded
-	}
-	if kind == "secret" && request.Driver.Name != "" && request.Driver.Name != "file" {
-		return fail(400, "only the file secret driver is supported")
+		provided = decoded
 	}
 	if kind == "config" {
 		store, err := e.client.CoreV1().ConfigMaps(e.namespace).Get(r.Context(), e.metadata("config", current.ID+"/data").Name, meta.GetOptions{})
@@ -247,11 +254,8 @@ func (e *Engine) updateConfigVersion(w http.ResponseWriter, r *http.Request, kin
 		if !e.owns(store, "config") {
 			return fail(409, "config data is not owned by this dink instance")
 		}
-		if request.Data != nil {
-			store.Data["data"] = string(data)
-			if _, err := e.client.CoreV1().ConfigMaps(e.namespace).Update(r.Context(), store, meta.UpdateOptions{}); err != nil {
-				return err
-			}
+		if request.Data != nil && string(provided) != store.Data["data"] {
+			return fail(400, "config data is immutable")
 		}
 	} else {
 		store, err := e.client.CoreV1().Secrets(e.namespace).Get(r.Context(), e.metadata("secret", current.ID+"/data").Name, meta.GetOptions{})
@@ -264,11 +268,8 @@ func (e *Engine) updateConfigVersion(w http.ResponseWriter, r *http.Request, kin
 		if !e.owns(store, "secret") {
 			return fail(409, "secret data is not owned by this dink instance")
 		}
-		if request.Data != nil {
-			store.Data["data"] = data
-			if _, err := e.client.CoreV1().Secrets(e.namespace).Update(r.Context(), store, meta.UpdateOptions{}); err != nil {
-				return err
-			}
+		if request.Data != nil && string(provided) != string(store.Data["data"]) {
+			return fail(400, "secret data is immutable")
 		}
 	}
 	current.Labels = request.Labels
