@@ -237,6 +237,19 @@ and schedules no Pod for it. The harness snapshots existing `buildx_buildkit_*`
 containers before each build and fails if one appears, so the no-fallback
 guarantee is asserted rather than assumed. It never starts a builder itself.
 
+The checked-in harness uses an unauthenticated disposable registry. An
+authenticated variant was live-verified separately on k3s with synthetic Basic
+auth: the daemon used only `--buildkit-push`/`--buildkit-runtime` (no general
+`--registry-push`) plus real operator `--buildkit-push-secret` and
+`--registry-runtime-secret` Secrets, the client's `DOCKER_CONFIG` was empty,
+and the private registry returned 401 for an unauthenticated `/v2/` control.
+Build, image inspect, Compose run, `docker run --pull=never`, a same-tag
+rebuild that kept the previous image ID, and a Compose rerun all passed before
+the namespace was deleted. The operator credential only answers BuildKit's
+`/session` Credentials request for the configured builder registry; it is never
+the client's session auth and is not persisted. Keep any such registry and
+Secrets disposable and scoped to the test namespace.
+
 ## Read-only binds, configs and secrets
 
 `mounts.sh` requires a daemon started with `--bind-source-root` for this E2E

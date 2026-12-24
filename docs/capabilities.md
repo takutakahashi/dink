@@ -543,8 +543,16 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   static registry token gets a scoped temporary signing authority generated in
   memory. The Secret is never mounted into the builder Pod, copied into a
   ConfigMap or record, logged, or placed in session metadata, and client tokens
-  are neither injected nor persisted. This path is implemented and unit-tested;
-  authenticated live coverage is tracked in `e2e/scenarios/catalog.yaml`.
+  are neither injected nor persisted. Authenticated managed builds are
+  live-verified on k3s with only `--buildkit-push`/`--buildkit-runtime` (no
+  general `--registry-push`) and real operator `--buildkit-push-secret` plus
+  `--registry-runtime-secret` Secrets: Buildx ran with an empty
+  `DOCKER_CONFIG`, the disposable private registry rejected an unauthenticated
+  `/v2/` control with 401, and build, image inspect, Compose run,
+  `docker run --pull=never`, a same-tag rebuild that retained the previous
+  image ID, and a Compose rerun all passed. The fixture used synthetic Basic
+  auth and was disposable; the fallback credential is operator-supplied, never
+  the client's session credential.
 - Many official Docker Engine API families remain unimplemented and return
   501 unless noted: in-place
   `update`, `diff`/`changes`, `checkpoint`, registry `search`,

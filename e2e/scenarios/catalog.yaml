@@ -318,10 +318,16 @@ scenarios:
       earlier run used a supervisor-supplied external fixture before the
       managed-transport gate. Buildx's docker driver probes /grpc; the required
       501 when the transport is unavailable makes it try its client-side
-      docker-container driver. The scenario uses an unauthenticated disposable
-      registry and does not cover the unit-tested --buildkit-push-secret
-      fallback, which still needs an authenticated-registry E2E. dink rejects
-      that privileged builder container
+      docker-container driver. The checked-in scenario uses an unauthenticated
+      disposable registry. A separate disposable authenticated fixture
+      live-verified the --buildkit-push-secret fallback: the daemon used only
+      --buildkit-push/--buildkit-runtime (no general --registry-push) with real
+      --buildkit-push-secret and --registry-runtime-secret Secrets, Buildx had
+      an empty DOCKER_CONFIG, the private registry answered an unauthenticated
+      /v2/ control with 401, and build, inspect, Compose run,
+      docker run --pull=never, same-tag rebuild retaining the old ID, and a
+      Compose rerun all passed before cleanup. dink rejects that privileged
+      builder container
       and schedules no Pod, and the harness snapshots buildx_buildkit_*
       containers before each build and fails if one appears. The harness never
       starts a builder itself.
