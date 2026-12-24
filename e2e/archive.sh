@@ -85,8 +85,13 @@ trap cleanup EXIT
 
 docker pull "$IMAGE" >/dev/null
 docker volume create "$VOLUME" >/dev/null
-docker run -d --name "$CONTAINER" -v "$VOLUME:/work/volume" "$IMAGE" sh -c \
-  'mkdir -p "/work/nested dir" /work/volume && printf "initial-content" > "/work/nested dir/initial file.txt" && printf "volume-sentinel" > /work/volume/sentinel && sleep 3600' >/dev/null
+docker run -d --name "$CONTAINER" \
+  -v "$VOLUME:/work/volume" \
+  --tmpfs /work/short \
+  --mount type=tmpfs,target=/work/long \
+  --mount 'type=tmpfs,target=/work/mount*[x]' \
+  "$IMAGE" sh -c \
+  'mkdir -p "/work/nested dir" /work/volume /work/short /work/long "/work/mount*[x]" /work/mountAAx && printf "initial-content" > "/work/nested dir/initial file.txt" && printf "volume-sentinel" > /work/volume/sentinel && printf "short-tmpfs-sentinel" > /work/short/sentinel && printf "long-tmpfs-sentinel" > /work/long/sentinel && printf "glob-tmpfs-sentinel" > "/work/mount*[x]/sentinel" && printf "rootfs-neighbor" > /work/mountAAx/keep.txt && sleep 3600' >/dev/null
 
 READY=0
 for _ in $(seq 1 60); do
@@ -180,21 +185,30 @@ cmp -s "$UPLOAD" "$TMP/raw extracted.txt" || fail "raw archive GET member conten
 pass "raw v1.53 archive HEAD/GET return Docker PathStat and the tar stream"
 
 # docker export must stream the container rootfs while omitting live
-# pseudo-filesystems and mounted volume data. The sentinel lives on a named
-# volume; a rootfs file must survive. dink runs tar inside the container with
-# per-mount --exclude patterns, never reading the daemon or node filesystem.
+# pseudo-filesystems and mounted volume/tmpfs data. Sentinels live on a named
+# volume, both tmpfs spellings, and a tmpfs target containing glob
+# metacharacters; rootfs files must survive. dink runs tar inside the container
+# with per-mount --exclude patterns, never reading the daemon or node
+# filesystem.
 EXPORT="$TMP/export.tar"
 docker export "$CONTAINER" >"$EXPORT"
 EXPORT_LIST="$TMP/export.list"
 tar -tf "$EXPORT" | sed 's|^\./||' >"$EXPORT_LIST"
 grep -qx 'work/nested dir/initial file.txt' "$EXPORT_LIST" || fail "docker export omitted a container rootfs file"
-if grep -qx 'work/volume/sentinel' "$EXPORT_LIST"; then
-  fail "docker export included named-volume data (volume exclusion failed)"
-fi
+for excluded in \
+  'work/volume/sentinel' \
+  'work/short/sentinel' \
+  'work/long/sentinel' \
+  'work/mount*[x]/sentinel'; do
+  if grep -Fqx "$excluded" "$EXPORT_LIST"; then
+    fail "docker export included $excluded (mount exclusion failed)"
+  fi
+done
+grep -Fqx 'work/mountAAx/keep.txt' "$EXPORT_LIST" || fail "docker export's literal glob exclusion removed a similarly named rootfs tree"
 if grep -qE '^(proc|sys|dev)/' "$EXPORT_LIST"; then
   fail "docker export descended into a live pseudo-filesystem"
 fi
-pass "docker export streams rootfs and omits pseudo-filesystems and mounted volumes"
+pass "docker export streams rootfs and omits pseudo-filesystems, volumes, and tmpfs mounts"
 
 docker stop -t 1 "$CONTAINER" >/dev/null
 

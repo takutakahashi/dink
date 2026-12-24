@@ -300,8 +300,11 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   Running-only; stopped export has no retained filesystem. Unit-tested
   (including a real-tar rootfs-present / volume-sentinel-absent check and the
   post-header abort) and live-verified through the checked-in archive
-  scenario, which confirms a rootfs file survives while named-volume
-  data and live pseudo-filesystems are omitted.
+  scenario, which confirms a rootfs file survives while named-volume data and
+  live pseudo-filesystems are omitted. Independent k3s checks also covered
+  both tmpfs spellings, a glob-metacharacter mount target excluding only its
+  literal tree, and a tar failure after the 200 response aborting the transfer
+  instead of appearing as a complete archive.
 - Container rename (`POST /containers/{id}/rename`) updates name lookup without
   changing the Docker container ID, rejects a name already used by another
   owned container, validates DNS-label names, and publishes a `rename` event.

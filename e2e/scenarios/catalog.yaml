@@ -76,7 +76,8 @@ scenarios:
       - raw v1.53 gzip-compressed archive upload is decoded and extracted
       - raw v1.53 archive HEAD returns the Docker PathStat header and GET returns application/x-tar
       - archive operations leave unrelated container files unchanged
-      - docker export streams a rootfs file while omitting live pseudo-filesystems and named-volume data
+      - docker export streams a rootfs file while omitting live pseudo-filesystems, named-volume data, both tmpfs mount forms, and a glob-metacharacter mount target
+      - docker export keeps a similarly named rootfs tree when excluding a literal glob-metacharacter target
       - stopped-container copy and raw HEAD/GET fail with 409 because no retained filesystem exists
     cleanup:
       - removes only the scenario container and local temporary directory
@@ -84,12 +85,14 @@ scenarios:
       The whole scenario is live-verified on k3s: running-container
       upload/download/stdout copy, the directory-contents (path/.)
       root-relative member, existing-local-directory copy, gzip upload, export
-      exclusions, and raw v1.53 HEAD/GET including the stopped-container 409.
+      exclusions (named volume, both tmpfs forms, and a literal glob target),
+      and raw v1.53 HEAD/GET including the stopped-container 409.
       dink streams tar through the owned running Pod and never reads the daemon
       or node filesystem. The export assertion excludes procfs/sysfs/devfs and
-      every mount recorded for the container (named volume in this scenario)
-      using per-mount tar --exclude members; the underlying image directory
-      hidden by a mount is documented as unavailable. Copy/export from a
+      every mount recorded for the container (named volume and tmpfs mounts in
+      this scenario) using per-mount tar --exclude members; the underlying
+      image directory hidden by a mount is documented as unavailable. A
+      literal glob target excludes only the intended tree. Copy/export from a
       stopped container remains an explicit gap. A separate live API probe
       verified the `noOverwriteDirNonDir` file-over-directory rejection and
       explicit-root `copyUIDGID`; this scenario does not exercise those flags,

@@ -108,12 +108,21 @@ func TestExportTarDropsVolumeAndPseudoTreesButKeepsRootfs(t *testing.T) {
 	root := t.TempDir()
 	writeTestFile(t, filepath.Join(root, "hello.txt"), "rootfs-file")
 	writeTestFile(t, filepath.Join(root, "var", "data", "sentinel"), "pvc-volume-data")
+	writeTestFile(t, filepath.Join(root, "work", "short", "sentinel"), "short-tmpfs-data")
+	writeTestFile(t, filepath.Join(root, "work", "long", "sentinel"), "long-tmpfs-data")
+	writeTestFile(t, filepath.Join(root, "work", "mount*[x]", "sentinel"), "glob-tmpfs-data")
+	writeTestFile(t, filepath.Join(root, "work", "mountAAx", "keep.txt"), "rootfs-neighbor")
 	writeTestFile(t, filepath.Join(root, "proc", "version"), "pseudo")
 	writeTestFile(t, filepath.Join(root, "dink", "gate-volume", "state", "x"), "gate")
 	writeTestFile(t, filepath.Join(root, "keep", "nested.txt"), "keep")
 
 	c := ContainerRecord{Config: ContainerConfig{HostConfig: HostConfig{
-		Mounts: []Mount{{Type: "volume", Source: "data", Target: "/var/data"}},
+		Mounts: []Mount{
+			{Type: "volume", Source: "data", Target: "/var/data"},
+			{Type: "tmpfs", Target: "/work/long"},
+			{Type: "tmpfs", Target: "/work/mount*[x]"},
+		},
+		Tmpfs: map[string]string{"/work/short": "size=16m"},
 	}}}
 	argv := exportTarCommandAt(root, exportExcludeMembers(c))
 	argv[0] = tarPath
@@ -132,7 +141,14 @@ func TestExportTarDropsVolumeAndPseudoTreesButKeepsRootfs(t *testing.T) {
 	if !containsString(names, "keep/nested.txt") {
 		t.Fatalf("nested rootfs file missing from export: %#v", names)
 	}
-	for _, gone := range []string{"var/data/sentinel", "var/data", "proc/version", "dink/gate-volume/state/x"} {
+	if !containsString(names, "work/mountAAx/keep.txt") {
+		t.Fatalf("literal glob exclusion dropped a similarly named rootfs tree: %#v", names)
+	}
+	for _, gone := range []string{
+		"var/data/sentinel", "var/data",
+		"work/short/sentinel", "work/long/sentinel", "work/mount*[x]/sentinel",
+		"proc/version", "dink/gate-volume/state/x",
+	} {
 		if containsString(names, gone) {
 			t.Fatalf("export retained %q; members: %#v", gone, names)
 		}

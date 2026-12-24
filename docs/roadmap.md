@@ -73,9 +73,11 @@ The following Docker Engine API families remain incomplete or unsupported:
   `tar -C / -cf - .` archive from the owned Pod and returns an explicit 500 if
   the image has no `tar`; if the tar process fails after the 200 response has
   started, the connection is aborted so a truncated stream does not look like
-  a complete archive. Stop deletes the backing Pod, so there is no retained
-  stopped filesystem to copy or export. Upload rejects symlinks and hardlinks.
-  The Docker `noOverwriteDirNonDir` flag and explicit-root `copyUIDGID` path are
+  a complete archive. Named-volume and tmpfs mounts are excluded, including
+  literal glob-metacharacter targets, while a similarly named rootfs tree
+  remains. Stop deletes the backing Pod, so there is no retained stopped
+  filesystem to copy or export. Upload rejects symlinks and hardlinks. The
+  Docker `noOverwriteDirNonDir` flag and explicit-root `copyUIDGID` path are
   live-verified on k3s, as are the raw archive `HEAD`/`GET` response shape and
   the stopped-container `409`; non-root and name-based ownership resolution
   remain unit-tested only.
