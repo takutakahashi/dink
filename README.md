@@ -312,7 +312,9 @@ completed on k3s, retrying only the transient cold-start 503 and still returning
   re-reads the root for every mutating request and returns 409 if the root is
   missing, terminating, or has a different UID. This prevents new
   ownerReferences to a deleted instance. Restarting after cleanup provisions a
-  fresh root generation.
+  fresh root generation. The refusal path is covered by
+  `e2e/root-generation.sh`, which deletes and recreates a live root; restart
+  that daemon afterwards.
 - To clean up a dink instance, stop the daemon, then delete the root ConfigMap
   with foreground cascade and wait for direct dependents to disappear. The DNS
   Deployment's ReplicaSets and resolver Pods are indirect dependents (owned via

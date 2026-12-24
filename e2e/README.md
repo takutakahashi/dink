@@ -91,6 +91,28 @@ The script verifies each instance lists only its own containers, volumes, and
 networks, cross-instance inspect/volume/network access is denied, and workload
 traffic between the two instances' networks is denied.
 
+## Root generation after deleting an instance root
+
+`root-generation.sh` deletes daemon A's root ConfigMap with foreground cascade
+and checks that the running daemon fails closed instead of writing against the
+dead ownership anchor. It then recreates the same name/metadata with a new UID
+and checks for the second refusal path, while daemon B stays writable.
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink-a.sock
+export DOCKER_HOST_B=unix:///tmp/dink-b.sock
+export DINK_E2E_NAMESPACE=dink-dev
+export DINK_E2E_SCOPE_A=one              # daemon A's --scope
+./e2e/root-generation.sh
+```
+
+This scenario is destructive: **restart daemon A afterwards** so it adopts the
+recreated root generation. It requires `kubectl`, `jq`, and `curl`, plus
+ConfigMap list/get/create/delete and PVC list permission. Only an owned volume
+record and its PVC are created
+before deletion; the script removes its temporary directory and any sibling
+test volume it created. Use a disposable namespace.
+
 ## Image save/load across daemons
 
 `image-save.sh` constructs a self-contained `FROM scratch` archive with a

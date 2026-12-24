@@ -151,6 +151,34 @@ scenarios:
       - cross-instance volume and network inspect are denied
       - cross-instance workload traffic is denied in both directions
 
+  - name: root-generation-ownership
+    entrypoint: e2e/root-generation.sh
+    timeout_seconds: 300
+    prerequisites:
+      dink: two running daemons in the same namespace with different --scope; daemon A must be restarted afterwards
+      client: docker CLI, kubectl, jq, curl
+      kubernetes: KUBECONFIG with list/get/create/delete on ConfigMaps and list on PVCs in DINK_E2E_NAMESPACE
+      env:
+        DOCKER_HOST: required, daemon A
+        DOCKER_HOST_B: required, daemon B
+        DINK_E2E_NAMESPACE: required
+        DINK_E2E_SCOPE_A: required, the --scope of daemon A
+        KUBECONFIG: required
+    covers:
+      - a live volume create succeeds before the root is deleted
+      - foreground deletion of daemon A's root removes its owned records and the volume's PVC
+      - daemon A returns 409 with restart guidance while its root is missing
+      - daemon A returns 409 again after a same-name/same-metadata root is recreated with a new UID
+      - sibling instance roots are untouched and daemon B stays writable
+    cleanup:
+      - removes only its own sibling test volume and temporary directory
+    note: >-
+      Destructive to daemon A: the script deletes its root ConfigMap and
+      recreates the same name/metadata with a new UID, then leaves the
+      recreated root in place. Restart daemon A afterwards so it adopts the new
+      generation. Use a dedicated E2E namespace so the sibling-scope assertion
+      is unambiguous.
+
   - name: published-port
     entrypoint: e2e/published-port.sh
     timeout_seconds: 300

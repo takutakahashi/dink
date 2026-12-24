@@ -42,6 +42,13 @@ generation. Stop the daemon first for predictable teardown. The pre-mutation
 check leaves a narrow race with object creation; foreground deletion causes
 Kubernetes to garbage-collect a dependent created in that window.
 
+This refusal path is live-verified on k3s by `e2e/root-generation.sh`: a live
+volume create succeeds, foreground deletion of the root removes the owned
+records, the old daemon returns 409 while the root is missing and again after
+the same name/metadata is recreated with a new UID, and a sibling scope in the
+same namespace stays writable. That scenario is destructive by design; restart
+the affected daemon afterwards so it adopts the recreated generation.
+
 ## Compatibility backlog
 
 The following Docker Engine API families remain incomplete or unsupported:

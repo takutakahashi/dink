@@ -407,9 +407,12 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   scope. Archive upload and BuildKit image registration perform the same check
   outside the global lock. A running daemon therefore cannot create new
   ownerReferences against a deleted instance; restart it to provision a new
-  root generation. Unit-tested. A narrow race remains between the check and an
-  object create; Kubernetes foreground garbage collection removes such a new
-  dependent.
+  root generation. Unit-tested and live-verified on k3s
+  (`e2e/root-generation.sh`): foreground deletion removes the owned records, the
+  old daemon returns 409 both while the root is missing and after the same name
+  is recreated with a new UID, and a sibling scope in the same namespace stays
+  writable. A narrow race remains between the check and an object create;
+  Kubernetes foreground garbage collection removes such a new dependent.
 - Cross-instance ownership isolation between two dink scopes in one namespace,
   including distinct IDs for identical names and cross-scope traffic denial
   (unit tests and live-verified).
