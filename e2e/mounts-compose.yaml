@@ -1,0 +1,24 @@
+services:
+  mounts:
+    image: ${DINK_E2E_IMAGE:-busybox:1.37}
+    command:
+      - sh
+      - -c
+      - cat /workspace/data.txt; cat /note.txt; cat /run/config/app.txt; cat /run/secrets/app
+    volumes:
+      - ./mounts/workspace:/workspace:ro
+      - ./mounts/workspace/note.txt:/note.txt:ro
+    configs:
+      - source: app_config
+        target: /run/config/app.txt
+    secrets:
+      - source: app_secret
+        target: app
+
+configs:
+  app_config:
+    file: ./mounts/config.txt
+
+secrets:
+  app_secret:
+    file: ./mounts/secret.txt

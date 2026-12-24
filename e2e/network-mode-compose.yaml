@@ -1,0 +1,26 @@
+services:
+  web:
+    image: ${DINK_E2E_IMAGE:-busybox:1.37}
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /www
+        echo network-mode-owner > /www/index.html
+        exec httpd -f -p 8080 -h /www
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+  sidecar:
+    image: ${DINK_E2E_IMAGE:-busybox:1.37}
+    command:
+      - sh
+      - -c
+      - |
+        while :; do
+          wget -qO- http://127.0.0.1:8080/ && echo peer-loopback-ready
+          sleep 1
+        done
+    network_mode: "service:web"

@@ -1,0 +1,40 @@
+services:
+  web:
+    image: ${DINK_E2E_IMAGE:-busybox:1.37}
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /www
+        echo compose-ready > /www/index.html
+        echo dink-e2e-web-started >&2
+        exec httpd -f -p 8080 -h /www
+    volumes:
+      - data:/www
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+  client:
+    image: ${DINK_E2E_IMAGE:-busybox:1.37}
+    command:
+      - sh
+      - -c
+      - |
+        while :; do
+          if wget -qO- http://web:8080/ | grep -q compose-ready; then
+            touch /tmp/compose-ready
+          fi
+          sleep 1
+        done
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/compose-ready"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+volumes:
+  data: {}

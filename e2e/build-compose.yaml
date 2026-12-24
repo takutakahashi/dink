@@ -1,0 +1,7 @@
+services:
+  probe:
+    build:
+      context: ${DINK_E2E_BUILD_CONTEXT:?set DINK_E2E_BUILD_CONTEXT to a directory containing Dockerfile and probe}
+      args:
+        PROBE_REVISION: ${DINK_E2E_BUILD_REVISION:-one}
+    image: ${DINK_E2E_BUILD_IMAGE:?set DINK_E2E_BUILD_IMAGE to a dink-managed tag}

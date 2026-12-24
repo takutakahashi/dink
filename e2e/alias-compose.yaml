@@ -1,0 +1,35 @@
+services:
+  web:
+    image: ${DINK_E2E_IMAGE:-busybox:1.37}
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /www
+        printf '%s' '${DINK_E2E_TOKEN}' > /www/index.html
+        exec httpd -f -p 8080 -h /www
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+  client:
+    image: ${DINK_E2E_IMAGE:-busybox:1.37}
+    command:
+      - sh
+      - -c
+      - |
+        while :; do
+          if [ "$(wget -qO- http://web:8080/ 2>/dev/null)" = '${DINK_E2E_TOKEN}' ]; then
+            touch /tmp/alias-ready
+          fi
+          sleep 1
+        done
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/alias-ready"]
+      interval: 1s
+      timeout: 2s
+      retries: 60

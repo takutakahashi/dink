@@ -1,0 +1,20 @@
+services:
+  short-bind:
+    image: ${DINK_E2E_IMAGE:-busybox:1.37}
+    command:
+      - sh
+      - -c
+      - printf 'compose-short-bind-proof\n' > /workspace/from-short-workload.txt; sleep 300
+    volumes:
+      - ${DINK_E2E_SHORT_SOURCE}:/workspace:rw
+
+  long-mount:
+    image: ${DINK_E2E_IMAGE:-busybox:1.37}
+    command:
+      - sh
+      - -c
+      - printf 'compose-long-mount-proof\n' > /workspace/from-long-workload.txt; sleep 300
+    volumes:
+      - type: bind
+        source: ${DINK_E2E_LONG_SOURCE}
+        target: /workspace

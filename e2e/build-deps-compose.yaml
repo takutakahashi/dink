@@ -1,0 +1,13 @@
+services:
+  base:
+    build:
+      context: ${DINK_E2E_DEPS_CONTEXT}
+      dockerfile: base.Dockerfile
+    image: ${DINK_E2E_DEPS_BASE}
+  app:
+    build:
+      context: ${DINK_E2E_DEPS_CONTEXT}
+      dockerfile: app.Dockerfile
+      additional_contexts:
+        dep: service:base
+    image: ${DINK_E2E_DEPS_APP}

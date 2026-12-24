@@ -1,0 +1,80 @@
+# Roadmap and security boundary
+
+## Same-namespace trust assumption
+
+dink relies on a trusted Kubernetes namespace and trusted namespace writers for
+its isolation claims. The live isolation tests prove that an ordinary unrelated
+workload and a separate non-adversarial dink instance cannot reach dink Pods or
+resolve dink-private aliases. They do not prove tenancy against an adversarial
+Kubernetes API writer.
+
+Kubernetes NetworkPolicies are additive. A writer that can create or modify
+Policies can add an allow rule, and dink cannot subtract it. Such a writer can
+also forge the `dink.io/*` labels and owner references that dink uses for
+ownership checks, or create other objects that affect the namespace. dink's
+per-object ownership checks prevent it from adopting or mutating foreign
+objects; they cannot protect the namespace from a writer with broader
+Kubernetes permissions.
+
+For strong same-namespace tenancy, an operator would need admin-managed RBAC and
+admission controls that:
+
+- reserve and protect dink-managed labels, annotations, owner references, and
+  generated object names;
+- prevent non-dink writers from adding allow rules that broaden access to dink
+  Pods;
+- constrain which identities may create Policy, Pod, Service, and Secret
+  objects in the dink namespace;
+- validate the complete policy set, not only the Policies dink emits; and
+- be tested adversarially in an isolated cluster.
+
+This is not implemented. Do not install cluster-wide policy or weaken a shared
+cluster to compensate; use a dedicated namespace and, where tenancy matters, a
+dedicated cluster.
+
+## Instance root deletion
+
+Deleting the root ConfigMap while a daemon is running is a lifecycle boundary,
+not a supported online reset. Mutating requests fail closed with 409 until the
+daemon is restarted, because the cached root UID is the ownership anchor for
+every generated object. Restarting after cleanup creates or adopts the new root
+generation. Stop the daemon first for predictable teardown. The pre-mutation
+check leaves a narrow race with object creation; foreground deletion causes
+Kubernetes to garbage-collect a dependent created in that window.
+
+## Compatibility backlog
+
+The following Docker Engine API families remain incomplete or unsupported:
+
+- Container diff, pause/unpause, update, and streaming stats. `POST /commit`
+  is implemented for running containers with the registry image handoff; it
+  cannot commit a stopped container because no filesystem is retained.
+- Container archive/copy and `GET /containers/{id}/export` support running
+  containers only and require `tar` in the container image. Export streams a
+  `tar -C / -cf - .` archive from the owned Pod and returns an explicit 500 if
+  the image has no `tar`. Stop deletes the backing Pod, so there is no retained
+  stopped filesystem to copy or export. Upload rejects symlinks and hardlinks,
+  and the Docker `noOverwriteDirNonDir`/`copyUIDGID` flags are accepted but not
+  enforced.
+- Registry search. Docker-save image export (`GET /images/get`) and
+  `POST /images/{name}/push` are implemented for images with a recorded
+  immutable digest; nested-repository push was live-verified on k3s.
+- `docker import` accepts a local/gzip/zstd filesystem archive on stdin and
+  requires the configured registry handoff. URL import, bzip2/xz archives, and
+  Dockerfile `--change` instructions outside the implemented set are rejected
+  explicitly rather than partially applied.
+- Legacy `POST /build` and the legacy HTTP `/session` build path; modern
+  Compose/Buildx `/grpc` requires the opt-in managed rootless BuildKit builder
+  (`--buildkit-image` plus the push/runtime handoff). An explicitly configured
+  external endpoint alone is refused with 501 rather than trusted.
+- Swarm operations, plugin lifecycle operations, checkpoint, and volume
+  drivers. Inactive Swarm object reads return 503 and the plugin list is empty;
+  there is no Swarm or plugin backend.
+- Writable bidirectional host binds without an operator-mapped shared PVC;
+  ordinary host binds remain snapshot or read-only semantics as documented.
+- Dynamic joins to an already-created shared `network_mode` Pod; all members
+  must be declared before the owner starts.
+- Container logs after the backing Kubernetes Pod has been deleted are served
+  best-effort from a bounded (2000-line / 256 KiB) timestamped tail captured on
+  `docker stop`. Post-capture termination output, and Pods lost to eviction/OOM
+  without a capture, are not recoverable. Unit-tested, not yet live-verified.

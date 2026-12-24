@@ -1,0 +1,310 @@
+# dink E2E harness
+
+These scripts exercise a **running** dink daemon through the Docker CLI. They do
+not deploy dink, create namespaces, or use cluster credentials directly unless
+`DINK_E2E_KUBECTL=1` requests the isolation checks.
+
+## Compose lifecycle
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+export DINK_E2E_IMAGE=busybox:1.37       # optional
+./e2e/run.sh
+```
+
+`run.sh` covers:
+
+- registry pull;
+- container rename with ID preservation and old-name lookup removal;
+- `compose up -d --wait` with a readiness dependency and short-name DNS;
+- named-volume data visible through `docker run -v`;
+- `compose logs`;
+- direct `docker exec` reading the scoped resolver and fetching over `web`;
+- `docker top` listing a workload process;
+- `compose run --rm --no-deps` (attach-before-start);
+- short-lived `docker run --rm` with a named volume: its record must disappear,
+  and with `DINK_E2E_KUBECTL=1` its Pod and PVC must also disappear so
+  `docker volume rm` frees the name;
+- `compose down` retaining the named volume and `compose down -v` removing it.
+
+Same-namespace isolation (requires kubectl and the namespace used by dink):
+
+```bash
+export KUBECONFIG=/path/to/kubeconfig
+export DINK_E2E_NAMESPACE=dink-dev
+DINK_E2E_KUBECTL=1 ./e2e/run.sh
+```
+
+This creates one unrelated Pod and Service labeled
+`dink-e2e/project=<random>` and expects egress from a dink workload to both
+addresses to be denied, short DNS not to resolve, and the reverse direction
+(unrelated Pod to the dink workload and scoped DNS) to be denied. The fixture
+resolves its own Service through kube-dns as a positive control; the dink
+workload then queries that same kube-dns IP explicitly and must not receive an
+answer. The script deletes only its labeled fixture objects. The Compose exec
+attached-stdin checks (closed stdin and piped stdin) run by default.
+
+## Alias isolation on one daemon
+
+Two Compose projects both define `web` and `client`; each client must resolve
+its own `web` short name and `web.dink.local`, must not reach the other
+project's workload IP, and project B must keep its alias after project A is
+removed.
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+./e2e/alias-isolation.sh
+```
+
+## Two dink instances in one namespace
+
+Start a second daemon with the same kubeconfig/namespace and a different
+`--scope`, then:
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink-a.sock
+export DOCKER_HOST_B=unix:///tmp/dink-b.sock
+./e2e/two-instances.sh
+```
+
+The script verifies each instance lists only its own containers, volumes, and
+networks, cross-instance inspect/volume/network access is denied, and workload
+traffic between the two instances' networks is denied.
+
+## Image save/load across daemons
+
+`image-save.sh` constructs a self-contained `FROM scratch` archive with a
+static probe and a unique custom file, loads it into daemon A, saves it through
+`GET /images/get`, loads daemon B from that archive, and runs it with
+`--pull=never`. It checks that B could not see the image before import, that
+both daemons report the same Docker config ID, that the archive contains
+`manifest.json`, and that the custom file content survives.
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink-a.sock
+export DOCKER_HOST_B=unix:///tmp/dink-b.sock
+./e2e/image-save.sh
+```
+
+Both daemons need the registry push/runtime handoff described above, and B
+must run with a different `--scope` in the same namespace. The runtime digest
+B pushes must be pullable by kubelet. Set `DINK_E2E_REGISTRY_CATALOG` to an
+unauthenticated registry base URL (for example `http://127.0.0.1:5000`) to also
+prove that the two scopes wrote distinct instance-hashed repositories; the
+check needs `curl`, `jq`, and `sha256sum`. Without it, the script prints an
+explicit skip. It never creates Kubernetes objects and removes only its own
+tag on each daemon.
+
+## Image push
+
+`image-push.sh` tags a pulled image with a nested destination repository and a
+non-latest tag, runs `docker push` (Docker CLI sends the repository in the path
+and the tag in the query), then removes the local tag and pulls the destination
+back from the registry. The returned image ID must match the source.
+
+```bash
+DOCKER_HOST=unix:///tmp/dink.sock \
+DINK_E2E_PUSH_REPOSITORY=127.0.0.1:5000/dink \
+./e2e/image-push.sh
+```
+
+The repository must be reachable by the daemon and accept the request
+credentials (anonymous is suitable only for a disposable loopback test
+registry). The supervisor verified the scenario live on k3s with a disposable
+registry, including the nested non-latest tag and source-tag preservation.
+
+## Published ports
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+export DINK_E2E_HOST_PORT=28080       # optional; must be free on the daemon host
+DINK_E2E_LOCAL_HOST=1 ./e2e/published-port.sh
+```
+
+The listener is created on the daemon host, so only set `DINK_E2E_LOCAL_HOST=1`
+when the daemon and the CLI run on the same machine.
+
+## Daemon restart
+
+After a restart, re-run `./e2e/run.sh` with the same `DOCKER_HOST`. dink
+reconstructs its owned records from ConfigMaps, restores published ports, and
+re-syncs DNS on startup. A restart-specific script is not provided because
+restarting the daemon is an operator action; the expected checks are:
+
+```bash
+docker ps -a
+docker volume ls
+docker network ls
+docker exec <running-client> cat /etc/resolv.conf
+docker compose up --wait
+```
+
+## Compose build through BuildKit
+
+`build.sh` needs a daemon started with the opt-in managed BuildKit builder and
+a registry handoff:
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+export DINK_E2E_BUILD_IMAGE=dink-e2e-build:latest
+./e2e/build.sh
+```
+
+It compiles a tiny static probe, builds a `FROM scratch` image with
+`docker compose build`, runs it with `compose run`, then rebuilds with a changed
+build argument and verifies that the same tag resolves to the newest image while
+the previous image ID stays inspectable. Start dink with `--buildkit-image`
+(managed rootless builder) plus `--buildkit-push` and `--buildkit-runtime` (or the
+`--registry-push`/`--registry-runtime` defaults). The builder must be able to
+push to `--buildkit-push`; kubelet must be able to pull the resulting digest from
+`--buildkit-runtime`. With the managed transport enabled, Buildx's `docker`
+driver probes `POST /grpc` and selects it, so the ordinary Compose build runs
+through dink. If the transport gate is closed (endpoint-only or missing registry
+handoff), `/grpc` returns the required 501 and Buildx falls back client-side to
+its `docker-container` driver; dink refuses that privileged builder container
+and schedules no Pod for it. The harness snapshots existing `buildx_buildkit_*`
+containers before each build and fails if one appears, so the no-fallback
+guarantee is asserted rather than assumed. It never starts a builder itself.
+
+## Read-only binds, configs and secrets
+
+`mounts.sh` requires a daemon started with `--bind-source-root` for this E2E
+directory and for Docker Compose's config/secret staging directory. dink does
+not copy files from the CLI host; the daemon must be able to read each source.
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+./e2e/mounts.sh
+```
+
+It runs a Compose service with a read-only directory bind, a read-only
+single-file bind, a Compose config, and a Compose secret, checks all four
+contents, and verifies that a writable host bind is rejected. Every accepted
+source is snapshotted into a Pod-scoped Kubernetes Secret; no `hostPath` is
+created. The live pass for this scenario is supervisor-verified on k3s, including the
+symlink and out-of-root rejections and cleanup of mount Secrets.
+
+## Container archive and `docker cp`
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+./e2e/archive.sh
+```
+
+The scenario uses a running BusyBox container and the normal Docker CLI. It
+uploads and downloads a nested file whose path contains spaces, checks exact
+content and mode `0640`, verifies that `docker cp ... -` emits a valid tar
+archive, and confirms unrelated container files are unchanged. dink streams the
+tar through the owned workload Pod; it never reads the daemon or node
+filesystem. It also checks directory-contents (`container:/dir/.`) extraction
+with root-relative members and copying into an existing local directory.
+
+The image must contain a `tar` executable. Upload archives are bounded and
+validated before execution; absolute paths, traversal, symlinks, hardlinks,
+devices, and FIFOs are rejected. `noOverwriteDirNonDir` and `copyUIDGID` are
+accepted but not enforced. Copying from a stopped container is an explicit
+known gap because dink's stop deletes the Pod and retains no filesystem; the
+script verifies that this path fails explicitly. Basic running-container copy
+is live-verified; the directory-contents fix is checked in but not yet
+live-verified.
+
+## Operator-mapped writable PVC binds
+
+Plain writable host binds are rejected. To exercise the explicit operator
+mapping, mount one pre-existing PVC into the daemon Pod and start dink with:
+
+```bash
+--bind-pvc-mapping /var/lib/dink/shared=operator-pvc:compose-projects
+```
+
+The test runner must see that same PVC at the same canonical root. Then run:
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+export DINK_E2E_BIND_ROOT=/var/lib/dink/shared
+export DINK_E2E_BIND_PVC=operator-pvc
+./e2e/writable-pvc.sh
+```
+
+Set `DINK_E2E_KUBECTL=1` with `KUBECONFIG` and `DINK_E2E_NAMESPACE` to also
+compare the PVC UID, labels, annotations, owner references, and deletion state
+before and after the run. The harness never creates or deletes the PVC and
+removes only its own temporary directory and containers. The direct form is
+live-verified in both directions, and `docker inspect` must report the mount
+as `Mode=rw` with `RW=true`.
+
+Compose short and long writable bind syntax uses the same backend:
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+export DINK_E2E_BIND_ROOT=/var/lib/dink/shared
+export DINK_E2E_BIND_PVC=operator-pvc
+./e2e/writable-compose.sh
+```
+
+It checks both short `SOURCE:TARGET:rw` and long `type: bind` mounts, the
+`rw`/`RW=true` inspect fields, workload-to-runner and runner-to-workload
+writes, and `compose down`. It passed live on k3s, with the operator PVC's
+identity, metadata, spec and data unchanged afterwards.
+
+## Compose scale and DNS membership
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+./e2e/scale.sh
+```
+
+The scenario starts `web` at three replicas and then scales it down to two. It
+parses the complete IPv4 address set behind the `web` alias (never substring
+matching) and compares it to the exact sorted set of replica Pod IPs. It also
+fetches HTTP from every replica before and after scale-down, so a DNS entry that
+does not serve traffic cannot pass.
+
+## Ephemeral published ports
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+./e2e/ports.sh
+```
+
+The Compose fixture publishes a bare `8080` target (empty `HostPort`, wildcard
+host IP) and `127.0.0.1::8081` (empty `HostPort`, loopback host IP), and runs a
+separate HTTP server on each container port. dink must allocate two distinct
+host ports atomically, report each key separately through inspect, `docker ps`,
+and `docker port`, serve each payload through its own allocation, and preserve
+both allocations across a restart.
+
+Live HTTP runs by default when `DOCKER_HOST` is a unix socket or loopback TCP
+address. Set `DINK_E2E_LIVE_HTTP=0` for a remote daemon, or `1` to force it.
+
+## Shared network mode
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+./e2e/network-mode.sh
+```
+
+The fixture creates the owner and every `network_mode: service:web` peer before
+starting the owner, so dink can place them in one Pod. The script starts the
+owner alone, starts the peer's independent gate, verifies the same Pod IP and
+loopback HTTP from peer logs and `docker exec`, then stops, restarts, and removes
+the peer while checking that the owner keeps serving. It also verifies that a
+dynamic `container:<id>` join after the owner Pod exists is rejected with 409.
+
+Kubernetes regular-container membership is immutable. Create all
+`network_mode` members before starting the owner; late joins are intentionally
+unsupported rather than silently mapped to a separate Pod or ordinary network.
+
+## Compose build dependency
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+export DINK_E2E_DEPS_BASE=dink-e2e-deps-base:latest
+export DINK_E2E_DEPS_APP=dink-e2e-deps-app:latest
+./e2e/build-deps.sh
+```
+
+This requires the same explicit BuildKit and registry handoff as `build.sh`.
+It builds a base service and an app whose build uses
+`additional_contexts: dep: service:base`, then checks that the app copied a file
+from the base context and that `compose run app` executes.

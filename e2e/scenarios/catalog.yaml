@@ -1,0 +1,544 @@
+# Machine-readable catalog of the checked-in E2E entrypoints.
+# All shell scripts accept DOCKER_HOST unless stated otherwise and never
+# create/delete the Kubernetes namespace.
+scenarios:
+  - name: compose-lifecycle
+    entrypoint: e2e/run.sh
+    timeout_seconds: 600
+    prerequisites:
+      dink: running daemon
+      client: docker CLI with compose plugin
+      kubernetes: none for the base flow
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+    covers:
+      - registry pull
+      - canonical nested image inspect for docker.io/index.docker.io aliases
+      - tag-scoped image removal preserves the original reference and image ID
+      - container rename preserves the Docker container ID and moves name lookup
+      - compose up --wait with health/readiness dependency
+      - short service alias and web.dink.local resolution
+      - named PVC-backed volume
+      - compose logs
+      - direct docker exec resolver and HTTP
+      - short-lived docker run --rm removes its container record
+      - with kubectl, its Pod and PVC disappear so docker volume rm frees the name
+      - docker top lists a process from the owned Kubernetes Pod
+      - compose run -T --rm --no-deps attach-before-start
+      - compose exec -T with closed and piped stdin
+      - compose down keeps volume
+      - compose down -v removes volume
+
+  - name: compose-lifecycle-with-isolation
+    entrypoint: e2e/run.sh
+    timeout_seconds: 900
+    prerequisites:
+      dink: running daemon
+      client: docker CLI with compose plugin, kubectl, envsubst
+      kubernetes: KUBECONFIG with read/exec on DINK_E2E_NAMESPACE
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_KUBECTL: "1"
+        DINK_E2E_NAMESPACE: required
+        KUBECONFIG: required
+    covers:
+      - all compose-lifecycle checks
+      - 'positive control: unrelated fixture resolves its own Service DNS'
+      - 'positive control: unrelated fixture reaches its own Pod and Service IPs'
+      - dink workload cannot reach unrelated same-namespace Pod IP
+      - dink workload cannot reach unrelated same-namespace Service IP
+      - unrelated short DNS name does not resolve from a dink workload
+      - dink workload cannot query the fixture's kube-dns nameserver directly
+      - unrelated Pod cannot reach a dink workload IP
+      - unrelated Pod cannot resolve web.dink.local
+    cleanup:
+      - deletes only fixture Pod/Service labeled dink-e2e/project=<project>
+      - removes only the named volume created by the harness project
+
+  - name: container-archive-copy
+    entrypoint: e2e/archive.sh
+    timeout_seconds: 300
+    prerequisites:
+      dink: running daemon
+      client: docker CLI
+      image: image with a tar executable in PATH (default busybox:1.37)
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+    covers:
+      - docker cp upload into a running container below a nested directory with spaces
+      - uploaded content and mode are preserved exactly
+      - docker cp download preserves content and mode
+      - docker cp to stdout returns a valid tar archive with the expected member
+      - archive operations leave unrelated container files unchanged
+      - docker export streams a rootfs file while omitting live pseudo-filesystems and named-volume data
+      - stopped-container copy fails explicitly because no retained filesystem exists
+    cleanup:
+      - removes only the scenario container and local temporary directory
+    note: >-
+      Basic running-container upload/download/stdout copy is live-verified.
+      The directory-contents (path/.) root-relative member and existing-local-
+      directory cases are checked in but not yet live-verified. dink streams
+      tar through the owned running Pod and never reads the daemon or node
+      filesystem. The export assertion excludes procfs/sysfs/devfs and every
+      mount recorded for the container (named volume in this scenario) using
+      per-mount tar --exclude members; the underlying image directory hidden by
+      a mount is documented as unavailable. Copy/export from a stopped
+      container remains an explicit gap.
+
+  - name: alias-isolation
+    entrypoint: e2e/alias-isolation.sh
+    timeout_seconds: 900
+    prerequisites:
+      dink: one running daemon
+      client: docker CLI with compose plugin
+      kubernetes: none
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_IMAGE: optional
+    covers:
+      - two Compose projects with identical web/client service names
+      - each project's short web alias returns its own token
+      - each project's web.dink.local returns its own token
+      - cross-project workload Pod IP is unreachable
+      - project B keeps its alias after project A is removed
+
+  - name: two-instance-ownership
+    entrypoint: e2e/two-instances.sh
+    timeout_seconds: 900
+    prerequisites:
+      dink: two running daemons in the same namespace with different --scope
+      client: docker CLI with compose plugin
+      kubernetes: none (the daemons already have credentials)
+      env:
+        DOCKER_HOST: required, daemon A
+        DOCKER_HOST_B: required, daemon B
+        DINK_E2E_IMAGE: optional
+    covers:
+      - each instance runs its own Compose project with the same service names
+      - instance A cannot list or inspect instance B's container
+      - cross-instance volume and network inspect are denied
+      - cross-instance workload traffic is denied in both directions
+
+  - name: published-port
+    entrypoint: e2e/published-port.sh
+    timeout_seconds: 300
+    prerequisites:
+      dink: running daemon
+      client: docker CLI; curl only when DINK_E2E_LOCAL_HOST=1
+      kubernetes: none
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_HOST_PORT: optional, must be free on the daemon host
+        DINK_E2E_LOCAL_HOST: optional, "1" only when daemon and CLI share a host
+    covers:
+      - container create/start with a concrete 127.0.0.1:hostPort mapping
+      - docker port reports the daemon-owned listener
+      - optional HTTP fetch through the Kubernetes port-forward
+
+  - name: daemon-restart
+    entrypoint: manual
+    timeout_seconds: 600
+    prerequisites:
+      dink: running daemon plus operator restart access
+      client: docker CLI with compose plugin
+    covers:
+      - 'after restart: docker ps -a, volume ls, network ls still list owned objects'
+      - exec into a previously running container still works
+      - compose up --wait reconciles and DNS/ports are restored
+    note: restart is an operator action; re-run e2e/run.sh after restart.
+
+  - name: compose-build
+    entrypoint: e2e/build.sh
+    timeout_seconds: 900
+    prerequisites:
+      dink: running daemon started with --buildkit-image plus --buildkit-push and --buildkit-runtime (or registry defaults); endpoint-only --buildkit-endpoint is refused with 501 on /grpc and /session
+      builder: dink-managed rootless BuildKit Pod; its egress is limited to the scoped push repository
+      registry: kubelet must be able to pull the built digest from --buildkit-runtime; dink needs a runtime pull Secret or static auth
+      builder-egress: if the builder-visible registry is a Pod behind a Service and the CNI does not match Pod IPs via ipBlock, pass --buildkit-registry-namespace plus --buildkit-registry-pod-selector key=value
+      client: docker CLI with compose plugin and Go toolchain (mise go@1.25 or DINK_E2E_GO)
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_BUILD_IMAGE: required, dink-managed tag such as dink-e2e-build:latest
+        DINK_E2E_BUILD_PLATFORM: optional, default linux/amd64
+        DINK_E2E_GO: optional, overrides the Go command
+    covers:
+      - ordinary docker compose build through Buildx /grpc and LLBBridge
+      - scratch image with a generated static native probe
+      - compose run of the built image
+      - docker run --pull=never using the registered runtime digest
+      - repeated build with the same tag resolves to the newest image
+      - the previous image ID stays inspectable after retagging
+      - no Buildx docker-container fallback builder container is created
+    cleanup:
+      - compose down --rmi local for the harness project
+      - removes only DINK_E2E_BUILD_IMAGE
+    note: >-
+      Live-verified earlier against a supervisor-supplied rootless BuildKit
+      fixture with default provenance enabled, before the managed-transport
+      gate. The current gate requires the dink-managed builder; the managed
+      positive path is pending live validation of the setuid-helper option.
+      Buildx's docker driver probes /grpc; the required 501 when the transport
+      is unavailable makes it try its client-side docker-container driver. dink
+      rejects that privileged builder container and schedules no Pod, and the
+      harness snapshots buildx_buildkit_* containers before each build and fails
+      if one appears. The harness never starts a builder itself.
+
+  - name: compose-mounts
+    entrypoint: e2e/mounts.sh
+    timeout_seconds: 600
+    prerequisites:
+      dink: running daemon started with --bind-source-root covering this e2e directory and Compose's config/secret staging directory
+      client: docker CLI with compose plugin
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+        DINK_E2E_PROJECT: optional
+    covers:
+      - read-only directory bind snapshotted into a Pod-scoped Secret
+      - read-only single-file bind projected with a Secret subPath
+      - Compose configs and secrets projected read-only
+      - writable host bind rejected with an explicit error
+      - no hostPath volume is emitted
+    cleanup:
+      - compose down for the temporary harness project
+      - removes only the named temporary writable-test container
+    note: >-
+      Live-verified by the supervisor on k3s, including the in-root symlink
+      escape, out-of-root source, and writable-bind rejections and a check that
+      no mount Secrets remained after teardown. Compose may stage config/secret
+      source files outside the project directory, so authorize every
+      daemon-local root Compose uses.
+
+  - name: writable-pvc-bind
+    entrypoint: e2e/writable-pvc.sh
+    timeout_seconds: 600
+    prerequisites:
+      dink: running daemon started with --bind-pvc-mapping ROOT=PVC:SUBPATH
+      client: docker CLI; kubectl and jq only when DINK_E2E_KUBECTL=1
+      kubernetes: pre-existing operator PVC mounted at ROOT in the daemon Pod; kubelet must be able to mount that RWO PVC for the workload
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_BIND_ROOT: required, canonical path to the daemon-mounted PVC root
+        DINK_E2E_BIND_PVC: required, operator PVC name
+        DINK_E2E_BIND_SUBPATH: optional, diagnostic only; must match the daemon flag
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+        DINK_E2E_PROJECT: optional
+        DINK_E2E_KUBECTL: optional, "1" to compare PVC identity/metadata before and after
+        KUBECONFIG: required when DINK_E2E_KUBECTL=1
+        DINK_E2E_NAMESPACE: required when DINK_E2E_KUBECTL=1
+    covers:
+      - workload writes through a read/write PVC subPath and the runner observes the file
+      - runner writes the same volume and a second workload observes that file
+      - docker inspect reports the writable bind as Mode=rw and RW=true
+      - dink does not create, label, annotate, owner-reference, adopt, or delete the PVC
+      - the operator PVC still exists with unchanged identity and metadata when kubectl checking is enabled
+    cleanup:
+      - removes only the harness temporary directory below the mapped root
+      - removes only the named temporary containers
+    note: >-
+      Live-verified by the supervisor with a writable PVC mounted on the daemon
+      and workload Pods: reads and writes are visible in both directions. This
+      scenario requires the operator to establish the daemon-side mount and
+      mapping; dink does not create or manage that PVC.
+
+  - name: compose-writable-pvc-bind
+    entrypoint: e2e/writable-compose.sh
+    timeout_seconds: 600
+    prerequisites:
+      dink: running daemon started with --bind-pvc-mapping ROOT=PVC:SUBPATH
+      client: docker CLI with compose plugin; kubectl and jq only when DINK_E2E_KUBECTL=1
+      kubernetes: pre-existing operator PVC mounted at ROOT in the daemon Pod; kubelet must be able to mount that RWO PVC for the workloads
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_BIND_ROOT: required, canonical path to the daemon-mounted PVC root
+        DINK_E2E_BIND_PVC: required, operator PVC name
+        DINK_E2E_BIND_SUBPATH: optional, diagnostic only; must match the daemon flag
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+        DINK_E2E_PROJECT: optional
+        DINK_E2E_KUBECTL: optional, "1" to compare PVC identity/metadata before and after
+        KUBECONFIG: required when DINK_E2E_KUBECTL=1
+        DINK_E2E_NAMESPACE: required when DINK_E2E_KUBECTL=1
+    covers:
+      - Compose short bind syntax (SOURCE:TARGET:rw) maps to a writable PVC subPath
+      - Compose long mount syntax (type bind, no read_only) maps to a writable PVC subPath
+      - docker inspect reports both Compose mounts as Mode=rw and RW=true
+      - both workloads write a file the runner observes through the mapped PVC
+      - the runner writes a file each workload reads through the same PVC
+      - compose down removes the workloads without deleting the operator PVC
+      - the operator PVC identity and metadata are unchanged when kubectl checking is enabled
+    cleanup:
+      - compose down --remove-orphans for the harness project
+      - removes only the two harness directories below the mapped root
+    note: >-
+      Live-verified on k3s: both Compose syntaxes reported rw/RW=true, writes
+      were visible in both directions while the services ran, compose down
+      removed only the services, and the operator PVC UID, labels, owner
+      references, spec and data were unchanged. The harness never creates,
+      labels, annotates, owner-references, or deletes the operator PVC.
+
+  - name: compose-scale-dns
+    entrypoint: e2e/scale.sh
+    timeout_seconds: 600
+    prerequisites:
+      dink: running daemon
+      client: docker CLI with compose plugin
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+        DINK_E2E_PROJECT: optional
+    covers:
+      - compose up --scale web=3 creates three distinct Pods and Pod IPs
+      - service alias resolves exactly the sorted set of three parsed IPv4 addresses
+      - every replica serves HTTP on port 8080 from the client container
+      - compose up --scale web=2 removes one replica
+      - DNS resolves exactly the two remaining addresses and no removed address
+      - every remaining replica still serves HTTP
+    note: >-
+      Live-verified by the supervisor with three distinct A records, every
+      replica serving HTTP, and the removed address disappearing after
+      scale-down. Address comparison is a parsed sorted set, not a substring
+      search.
+
+  - name: compose-ephemeral-ports
+    entrypoint: e2e/ports.sh
+    timeout_seconds: 600
+    prerequisites:
+      dink: running daemon
+      client: docker CLI with compose plugin; curl for live HTTP
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+        DINK_E2E_PROJECT: optional
+        DINK_E2E_LIVE_HTTP: optional auto/1/0; auto enables live HTTP for a local unix or loopback DOCKER_HOST
+    covers:
+      - Compose bare target 8080/tcp and loopback 127.0.0.1::8081/tcp both keep HostPort ""
+      - distinct ephemeral host ports are allocated per target key and persisted separately
+      - inspect, docker ps and docker port report each effective key separately
+      - live HTTP on the 8080 and 8081 allocations returns their own payload
+      - restart preserves both effective allocations and the daemon stays healthy
+    note: >-
+      The fixture serves independent content on 8080 and 8081 and readiness
+      requires both listeners. Live-verified independently by the supervisor
+      with two distinct host ports that survived stop/start.
+
+  - name: compose-network-mode-shared-loopback
+    entrypoint: e2e/network-mode.sh
+    timeout_seconds: 600
+    prerequisites:
+      dink: running daemon
+      client: docker CLI with compose plugin; daemon must be able to pull the static shim image
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+        DINK_E2E_PROJECT: optional
+    covers:
+      - all network_mode members are created before the owner Pod starts
+      - starting web leaves the peer created and gated
+      - starting the peer opens only that member's process gate
+      - owner and peer report the same Pod IP and the peer reaches owner loopback
+      - peer logs and docker exec show loopback HTTP to the owner
+      - stopping the peer leaves the owner running and serving
+      - restarting the peer in the same Pod generation works
+      - removing the peer leaves the owner running and serving
+      - a second predeclared peer exits naturally with code 23 while its owner stays running
+      - docker wait and inspect report exit 23 and docker logs remain readable from the retained owned Pod
+      - removing the naturally exited peer leaves the owner running
+      - a dynamic container:/service: join after Pod creation is rejected with 409
+    note: >-
+      dink places predeclared network_mode members in one owner Pod with a
+      static BusyBox shim and a per-member start gate. Kubernetes regular
+      container membership is immutable, so dynamic joins after the owner Pod
+      exists remain unsupported. The supervisor independently verified the
+      checked-in sequence through owner-only start, peer start with the same
+      Pod IP, peer logs/exec over loopback, and peer stop leaving owner HTTP
+      reachable. The supervisor also verified peer restart/removal, a peer
+      natural exit with owner survival, and the post-fix retained-Pod logs
+      behavior. This checked-in scenario passed live with the combined
+      sequence and cleanup.
+
+  - name: compose-build-dependency
+    entrypoint: e2e/build-deps.sh
+    timeout_seconds: 900
+    prerequisites:
+      dink: running daemon with the same managed BuildKit image + registry handoff as e2e/build.sh
+      builder: dink-managed rootless BuildKit Pod with egress only to the scoped push repository
+      registry: kubelet can pull the resulting digest from --buildkit-runtime
+      client: docker CLI with compose plugin and a Go toolchain (mise go@1.25 or DINK_E2E_GO)
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_DEPS_BASE: required, dink-managed base image tag
+        DINK_E2E_DEPS_APP: required, dink-managed app image tag
+        DINK_E2E_BUILD_PLATFORM: optional, default linux/amd64
+        DINK_E2E_GO: optional, overrides the Go command
+    covers:
+      - additional_contexts dep service:base builds the base service image first
+      - app builds FROM dep and copies a file contributed by the base context
+      - both dependency images are inspectable
+      - docker run of the app image reads the file copied from the base context
+      - compose run app executes the dependent image
+    cleanup:
+      - compose down --rmi local for the harness project
+      - removes only DINK_E2E_DEPS_BASE and DINK_E2E_DEPS_APP
+    note: >-
+      Live-verified independently by the supervisor with
+      additional_contexts dep: service:base; both stages built and the app read
+      the file contributed by the base service. The harness does not start a
+      builder or use a privileged fallback.
+
+  - name: compose-multi-network-dns
+    entrypoint: e2e/multi-network.sh
+    timeout_seconds: 600
+    prerequisites:
+      dink: running daemon
+      client: docker CLI with compose plugin
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+        DINK_E2E_PROJECT: optional
+    covers:
+      - a dual-network client resolves and reaches aliases on both networks
+      - a single-network member cannot resolve the other network's FQDN
+      - a single-network member cannot reach the other network's Pod IP
+    note: >-
+      Live-verified independently by the supervisor through normal Compose:
+      the dual member fetched both alias endpoints, while the front-only member
+      could neither resolve back.dink.local nor reach the back Pod IP. This
+      exercises network-set intersection, not network_mode shared loopback.
+
+  - name: image-save-load-across-scopes
+    entrypoint: e2e/image-save.sh
+    timeout_seconds: 600
+    prerequisites:
+      dink: two running daemons in one namespace with different --scope values
+      registry: >-
+        both daemons started with --registry-push/--registry-runtime; kubelet
+        can pull daemon B's runtime digest
+      client: docker CLI and a Go toolchain (mise go@1.25 or DINK_E2E_GO)
+      kubernetes: none from the harness (the daemons already have credentials)
+      env:
+        DOCKER_HOST: required, daemon A
+        DOCKER_HOST_B: required, daemon B with a different --scope
+        DINK_E2E_SAVE_TAG: optional, default dink-e2e-image-save:latest
+        DINK_E2E_SAVE_PLATFORM: optional, default linux/amd64
+        DINK_E2E_GO: optional, overrides the Go command
+        DINK_E2E_REGISTRY_CATALOG: >-
+          optional registry base URL for the distinct-scope repository check
+          (requires curl, jq, sha256sum, and an unauthenticated /v2/_catalog)
+    covers:
+      - generates a FROM scratch Docker-save archive with a static probe and unique custom file
+      - daemon A loads the source archive with the expected Docker config image ID
+      - daemon B does not have the tag before import
+      - docker image save emits a Docker archive containing manifest.json
+      - daemon B loads the saved archive and reports the same Docker config ID
+      - the image config label and custom file contents survive the round trip
+      - both daemons run the image with --pull=never
+      - optional registry catalog check shows distinct instance-hashed repositories
+    cleanup:
+      - removes only the scenario tag on each daemon
+      - removes only its local temporary build directory
+    note: >-
+      The supervisor independently verified the live round trip on k3s:
+      scope B could not inspect scope A's image before import, docker save
+      emitted a manifest, scope B loaded it with an identical Docker config ID
+      and ran the custom file, and both scopes removed their image records.
+
+  - name: image-oci-load
+    entrypoint: e2e/image-oci-load.sh
+    timeout_seconds: 600
+    prerequisites:
+      dink: one running daemon started with --registry-push/--registry-runtime
+      registry: >-
+        kubelet can pull the resulting runtime digest; dink needs a runtime
+        pull Secret or static auth unless the registry is loopback/anonymous
+      client: docker CLI and a Go toolchain (mise go@1.25 or DINK_E2E_GO)
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_OCI_TAG: optional, default dink-e2e-oci:latest
+        DINK_E2E_OCI_PLATFORM: optional, default linux/amd64
+        DINK_E2E_GO: optional, overrides the Go command
+    covers:
+      - generates a genuine OCI image layout (oci-layout, index.json, blobs/) with no manifest.json
+      - docker image load accepts the OCI archive
+      - inspect reports the OCI config digest as the Docker image ID
+      - RepoDigests uses the source manifest digest, not the config digest
+      - docker run --pull=never starts a Pod from the runtime digest and prints the archive proof
+    cleanup:
+      - removes only the scenario tag
+      - removes only its local temporary build directory
+    note: >-
+      The supervisor live-verified this flow with a genuine crane BusyBox OCI
+      archive: expected config digest and source manifest RepoDigests, and
+      docker run --pull=never read the archived content. The checked-in
+      generator reproduces the same layout without crane.
+
+  - name: image-push-nested-tag
+    entrypoint: e2e/image-push.sh
+    timeout_seconds: 300
+    prerequisites:
+      dink: running daemon configured with a reachable push registry
+      registry: >-
+        repository base supplied in DINK_E2E_PUSH_REPOSITORY; loopback HTTP is
+        acceptable only for a disposable test registry
+      client: docker CLI
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_PUSH_REPOSITORY: required, for example 127.0.0.1:5000/dink
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+        DINK_E2E_PUSH_TAG: optional, default a unique non-latest revision tag
+    covers:
+      - docker push with a nested repository path in the URL
+      - Docker CLI's repository-in-path plus tag-query convention
+      - a non-latest tag is pushed and reports a manifest digest
+      - the destination tag is removed locally and pulled back from the registry
+      - the pulled image ID equals the source image ID
+      - cleanup removes only the destination tag and preserves the source
+    cleanup:
+      - removes only the destination tag created by this scenario
+    note: >-
+      Live-verified by the supervisor against a disposable registry on k3s,
+      including the nested repository path, non-latest tag query, digest,
+      cross-scope absence before pull, pull/run with the same image ID, and
+      preservation of the source tag after removing the pushed destination.
+
+  - name: multi-platform-image-selection
+    entrypoint: e2e/platform.sh
+    timeout_seconds: 300
+    prerequisites:
+      dink: running daemon
+      client: docker CLI
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_PLATFORM_IMAGE: optional, default busybox:1.37
+        DINK_E2E_PLATFORM_CLEANUP: >-
+          optional, default 0; set 1 to remove both pulled image records when
+          the test finishes
+    covers:
+      - docker pull --platform linux/amd64 and linux/arm64/v8 for one tag
+      - the two variants report distinct Docker image IDs
+      - docker image inspect --platform with the os/arch query form
+      - docker image inspect --platform with the JSON object form used by the CLI
+      - both variants remain independently inspectable after the second pull
+      - the tag without --platform selects the daemon runtime platform
+      - docker create --platform selects the requested variant and records its ID
+      - container inspect reports the selected OS rather than a hardcoded value
+    cleanup:
+      - removes the created container records
+      - optionally removes the pulled image records when DINK_E2E_PLATFORM_CLEANUP=1
+    note: >-
+      Live-verified by the supervisor with Docker CLI 29.10.2 on k3s: both
+      platform query encodings were exercised, arm64 and amd64 BusyBox shared
+      one tag with distinct IDs, and docker create --platform reported the
+      arm64 ID. The arm64 container is never started on the amd64 test node.

@@ -1,0 +1,21 @@
+services:
+  web:
+    image: ${DINK_E2E_IMAGE:-busybox:1.37}
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /www/8080 /www/8081
+        echo ephemeral-8080 > /www/8080/index.html
+        echo ephemeral-8081 > /www/8081/index.html
+        httpd -f -p 8080 -h /www/8080 &
+        httpd -f -p 8081 -h /www/8081 &
+        wait
+    ports:
+      - "8080"
+      - "127.0.0.1::8081"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/ && wget -q -O /dev/null http://127.0.0.1:8081/"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
