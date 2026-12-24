@@ -1380,22 +1380,7 @@ func (e *Engine) containerRoutes() {
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	})
-	e.handle("POST /containers/{id}/kill", true, func(w http.ResponseWriter, r *http.Request) error {
-		signal := r.URL.Query().Get("signal")
-		if signal != "" && signal != "9" && signal != "KILL" && signal != "SIGKILL" {
-			return fail(400, "only SIGKILL is supported by the Kubernetes runtime")
-		}
-		record, c, err := e.findContainer(r.Context(), r.PathValue("id"))
-		if err != nil {
-			return err
-		}
-		zero := int64(0)
-		if err := e.stop(r.Context(), record, c, &zero); err != nil {
-			return err
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return nil
-	})
+	e.handle("POST /containers/{id}/kill", true, e.killContainer)
 	e.handle("DELETE /containers/{id}", true, func(w http.ResponseWriter, r *http.Request) error {
 		record, c, err := e.findContainer(r.Context(), r.PathValue("id"))
 		if err != nil {

@@ -379,7 +379,13 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   general `/images/load` and `/images/import` backends remain disabled because
   no push repository is configured. Unit-tested.
 - Stop/kill/restart with graceful period handling, `wait` conditions
-  `not-running`, `next-exit`, and `removed`, and container prune.
+  `not-running`, `next-exit`, and `removed`, and container prune. `kill`
+  accepts every standard Linux signal name (`TERM`, `SIGTERM`) or number.
+  SIGKILL keeps the synchronous stop path and its exit-code handling; other
+  signals are delivered to PID 1 by executing `kill -<number> 1` in the owned
+  workload container, so the image must provide a `kill` executable and the
+  process must be able to signal its init PID (normally the same user). Missing
+  `kill` is reported explicitly instead of silently doing nothing. Unit-tested.
 - `docker run --rm` auto-removal runs the same removal path as `DELETE`: it
   deletes the owned Pod by UID, closes port publishers, reconciles DNS and exec
   records, removes mount Secrets, and deletes the record. A start-generation
