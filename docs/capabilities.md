@@ -598,10 +598,11 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   lines / 256 KiB) into the container record before deleting the Pod, and
   `docker logs --tail/--since/--until/--timestamps` is served from that tail
   after the Pod is gone. The capture is best-effort; timestamped output and
-  `--tail` were live-verified after Pod deletion, and `--since`/`--until` are
-  filtered from the stored timestamps (fractional Unix bounds are unit-tested,
-  pending a live rerun). Lines emitted during termination after the capture
-  runs, or a Pod lost to eviction/OOM before any capture, are not recovered.
+  `--tail`/`--follow` with the Docker CLI's fractional `--since` bound were
+  live-verified after Pod deletion. `--until` is filtered from the stored
+  timestamps but remains unit-tested only. Lines emitted during termination
+  after the capture runs, or a Pod lost to eviction/OOM before any capture, are
+  not recovered.
 - `pause`, `unpause`, and in-place `update` return 501.
 - `docker diff`, `docker checkpoint`, Swarm operations, plugin lifecycle
   operations, and volume drivers are not implemented.
