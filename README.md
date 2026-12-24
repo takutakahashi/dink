@@ -47,6 +47,12 @@ kube-dns directly. `--shim-image` defaults to the static
 `busybox:1.37-musl` image and is used only to stage the per-member process gate
 for predeclared `network_mode` groups.
 
+Concurrent `docker wait` calls poll one container record and its Pod. The dink
+Kubernetes client therefore defaults to 50 QPS with a burst of 100 instead of
+client-go's 5 QPS default, which throttled Compose waits for several seconds.
+Use `--kube-qps` and `--kube-burst` to match the API server's capacity when
+running many containers against one daemon.
+
 `docker image load` uses an explicit registry handoff; it does not keep image
 layers inside dink or access a node container runtime. Configure a push
 repository and, when kubelet reaches the registry through a different address,

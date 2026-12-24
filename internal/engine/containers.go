@@ -68,6 +68,31 @@ func (e *Engine) findContainer(ctx context.Context, ref string) (*core.ConfigMap
 	return match, result, nil
 }
 
+// findContainerRecordByObjectName avoids a selector List on every wait poll.
+// The ConfigMap object name is stable across container rename; a recreated
+// container with the same name can reuse it, so the decoded ID must still
+// match the container accepted by the wait request.
+func (e *Engine) findContainerRecordByObjectName(ctx context.Context, name, expectedID string) (*core.ConfigMap, ContainerRecord, error) {
+	record, err := e.client.CoreV1().ConfigMaps(e.namespace).Get(ctx, name, meta.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, ContainerRecord{}, fail(404, "No such container: %s", expectedID)
+	}
+	if err != nil {
+		return nil, ContainerRecord{}, err
+	}
+	if !e.owns(record, "container") {
+		return nil, ContainerRecord{}, fail(409, "Kubernetes object %s is not owned by this dink instance", record.Name)
+	}
+	var container ContainerRecord
+	if err := json.Unmarshal([]byte(record.Data["record"]), &container); err != nil {
+		return nil, ContainerRecord{}, fmt.Errorf("decode container record %s: %w", record.Name, err)
+	}
+	if container.ID != expectedID {
+		return nil, ContainerRecord{}, fail(404, "No such container: %s", expectedID)
+	}
+	return record, container, nil
+}
+
 func (e *Engine) pod(ctx context.Context, id string) (*core.Pod, error) {
 	pod, err := e.client.CoreV1().Pods(e.namespace).Get(ctx, e.metadata("pod", id).Name, meta.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -1558,10 +1583,11 @@ func networkSettingsSummary(c ContainerRecord, pod *core.Pod) map[string]object 
 }
 
 func (e *Engine) waitContainer(w http.ResponseWriter, r *http.Request) error {
-	_, c, err := e.findContainer(r.Context(), r.PathValue("id"))
+	record, c, err := e.findContainer(r.Context(), r.PathValue("id"))
 	if err != nil {
 		return err
 	}
+	recordName := record.Name
 	condition := r.URL.Query().Get("condition")
 	if condition != "" && condition != "not-running" && condition != "next-exit" && condition != "removed" {
 		return fail(400, "invalid wait condition")
@@ -1594,7 +1620,7 @@ func (e *Engine) waitContainer(w http.ResponseWriter, r *http.Request) error {
 	}
 	var code int32
 	err = poll(r.Context(), func() (bool, error) {
-		_, current, err := e.findContainer(r.Context(), c.ID)
+		_, current, err := e.findContainerRecordByObjectName(r.Context(), recordName, c.ID)
 		if statusOf(err) == 404 {
 			// Docker's removed condition reports the container's terminal
 			// result at removal time. Removal can be retried across a restart

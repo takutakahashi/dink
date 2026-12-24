@@ -6,12 +6,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	core "k8s.io/api/core/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestWaitFlushesHeadersBeforeContainerExits(t *testing.T) {
@@ -82,6 +85,84 @@ func TestWaitFlushesHeadersBeforeContainerExits(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("wait did not complete after the container exited")
+	}
+}
+
+func TestWaitPollingUsesDirectRecordGet(t *testing.T) {
+	engine, client, _ := newTestEngine(t, nil)
+	container := engine.testContainer(t, "container-wait-poll", "wait-poll", nil, "")
+	pod := &core.Pod{ObjectMeta: engine.metadata("pod", container.ID)}
+	pod.Labels[containerLabel] = shortID(container.ID)
+	pod.Status.Phase = core.PodRunning
+	pod.Status.ContainerStatuses = []core.ContainerStatus{{Name: workloadContainer}}
+	pod.Status.ContainerStatuses[0].State.Running = &core.ContainerStateRunning{StartedAt: meta.Now()}
+	if _, err := client.CoreV1().Pods(engine.namespace).Create(context.Background(), pod, meta.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	var lists, recordGets atomic.Int64
+	client.PrependReactor("list", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		lists.Add(1)
+		return false, nil, nil
+	})
+	client.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		recordGets.Add(1)
+		return false, nil, nil
+	})
+
+	engine.routes()
+	server := httptest.NewServer(engine)
+	defer server.Close()
+
+	response, err := http.Post(server.URL+"/containers/wait-poll/wait?condition=next-exit", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("wait returned status %d", response.StatusCode)
+	}
+
+	// findContainer performs the one accepted-wait List. While the wait is
+	// blocked, polling must use the stable ConfigMap name rather than rescan
+	// every container record under client-go's rate limiter.
+	acceptedLists := lists.Load()
+	time.Sleep(650 * time.Millisecond)
+	if got := lists.Load(); got != acceptedLists {
+		t.Fatalf("wait polling issued %d ConfigMap List calls after acceptance", got-acceptedLists)
+	}
+	if got := recordGets.Load(); got < 2 {
+		t.Fatalf("wait polling issued %d direct ConfigMap Get calls, want at least 2", got)
+	}
+
+	pod.Status.Phase = core.PodSucceeded
+	pod.Status.ContainerStatuses[0].State = core.ContainerState{Terminated: &core.ContainerStateTerminated{ExitCode: 11}}
+	if _, err := client.CoreV1().Pods(engine.namespace).UpdateStatus(context.Background(), pod, meta.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	content, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), `"StatusCode":11`) {
+		t.Fatalf("wait returned an unexpected result: %q", content)
+	}
+}
+
+func TestFindContainerRecordByObjectNameRejectsReplacement(t *testing.T) {
+	engine, _, _ := newTestEngine(t, nil)
+	container := engine.testContainer(t, "container-record-reuse", "record-reuse", nil, "")
+	record, _, err := engine.findContainer(context.Background(), container.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := container
+	replacement.ID = "replacement-container-id"
+	if err := engine.updateRecord(context.Background(), record, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := engine.findContainerRecordByObjectName(context.Background(), record.Name, container.ID); statusOf(err) != 404 {
+		t.Fatalf("replaced record lookup returned %v, want 404", err)
 	}
 }
 

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -14,12 +16,15 @@ import (
 
 	"github.com/takutakahashi/dink/internal/engine"
 	"k8s.io/client-go/kubernetes"
+	restclient "k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
 func main() {
 	endpoint := flag.String("listen", "unix:///tmp/dink.sock", "unix:// socket path or loopback TCP address")
 	kubeconfig := flag.String("kubeconfig", "", "path to a kubeconfig")
+	kubeQPS := flag.Float64("kube-qps", 50, "client-side Kubernetes request rate limit; concurrent Compose waits poll Pod and record state, so client-go's 5 QPS default is too low")
+	kubeBurst := flag.Int("kube-burst", 100, "client-side Kubernetes burst above --kube-qps")
 	namespace := flag.String("namespace", "", "Kubernetes namespace (defaults to kubeconfig context)")
 	scope := flag.String("scope", "default", "dink instance name within the namespace")
 	dnsDomain := flag.String("dns-domain", "dink.local", "domain used for scoped container aliases")
@@ -65,6 +70,9 @@ func main() {
 	config := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, &clientcmd.ConfigOverrides{})
 	restConfig, err := config.ClientConfig()
 	if err != nil {
+		log.Fatal(err)
+	}
+	if err := applyKubeRateLimits(restConfig, *kubeQPS, *kubeBurst); err != nil {
 		log.Fatal(err)
 	}
 	if *namespace == "" {
@@ -149,4 +157,19 @@ func splitList(value string) []string {
 		}
 	}
 	return result
+}
+
+func applyKubeRateLimits(config *restclient.Config, qps float64, burst int) error {
+	if config == nil {
+		return fmt.Errorf("Kubernetes REST config is required")
+	}
+	if math.IsNaN(qps) || math.IsInf(qps, 0) || qps <= 0 {
+		return fmt.Errorf("--kube-qps must be a finite positive number")
+	}
+	if burst < 1 {
+		return fmt.Errorf("--kube-burst must be at least 1")
+	}
+	config.QPS = float32(qps)
+	config.Burst = burst
+	return nil
 }
