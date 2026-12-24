@@ -179,11 +179,17 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   config by immutable index digest (skipping attestation manifests), and
   materializes workloads from the runtime digest. Zero-exporter Solve requests used by
   Buildx Bake pass through after entitlement validation. Default provenance was
-  enabled during the passing live run. That run used a supervisor-supplied
-  external rootless fixture before the transport gate changed. The current
-  gate accepts `/grpc` and `/session` only for the opt-in managed rootless
-  builder (`--buildkit-image`) together with the registry handoff; an
-  endpoint-only external backend now returns 501 on both routes by design.
+  enabled during the passing live runs. The current gate accepts `/grpc` and
+  `/session` only for the opt-in managed rootless builder (`--buildkit-image`)
+  together with the registry handoff; an endpoint-only external backend
+  returns 501 on both routes by design. The supervisor live-verified the
+  managed path end to end on k3s after the runtime-alias tag verifier landed:
+  rootless Pod Ready with the explicit setuid-helper option and the
+  operator-scoped test seccomp/AppArmor profiles, registry-selector egress,
+  immutable tag/digest confirmation, local inspect, Compose run,
+  `docker run --pull=never`, a second Pod run, and a same-tag rebuild that
+  preserved the old image ID. An earlier run used a supervisor-supplied
+  external rootless fixture before the gate changed.
 - Repeated Compose build with one tag: the tag resolves to the newest image,
   the older config ID remains inspectable, and `compose run` executes the new
   image. This was verified live with the default Docker Buildx driver against
@@ -423,8 +429,8 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   adds only `SETUID`/`SETGID` for runtimes whose rootless setup needs setuid
   `newuidmap`/`newgidmap`; it is never a silent fallback, the validator fails
   closed without it, rejects extra capabilities, and never relaxes
-  init/ephemeral containers. The managed positive path is not yet
-  live-verified after this option was added.
+  init/ephemeral containers. The managed positive path is live-verified on k3s
+  with this option and the operator-scoped test seccomp/AppArmor profiles.
 - `--buildkit-push-secret` (an operator `dockerconfigjson` Secret mounted
   read-only into the managed builder) is implemented but not live-verified.
   BuildKit's exporter normally reads registry credentials from the active

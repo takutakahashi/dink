@@ -168,6 +168,7 @@ scenarios:
     covers:
       - ordinary docker compose build through Buildx /grpc and LLBBridge
       - scratch image with a generated static native probe
+      - scoped build tag and digest verified through the runtime-visible registry alias
       - compose run of the built image
       - docker run --pull=never using the registered runtime digest
       - repeated build with the same tag resolves to the newest image
@@ -177,15 +178,19 @@ scenarios:
       - compose down --rmi local for the harness project
       - removes only DINK_E2E_BUILD_IMAGE
     note: >-
-      Live-verified earlier against a supervisor-supplied rootless BuildKit
-      fixture with default provenance enabled, before the managed-transport
-      gate. The current gate requires the dink-managed builder; the managed
-      positive path is pending live validation of the setuid-helper option.
-      Buildx's docker driver probes /grpc; the required 501 when the transport
-      is unavailable makes it try its client-side docker-container driver. dink
-      rejects that privileged builder container and schedules no Pod, and the
-      harness snapshots buildx_buildkit_* containers before each build and fails
-      if one appears. The harness never starts a builder itself.
+      Live-verified end to end against the dink-managed rootless builder with
+      default provenance, the explicit setuid-helper option, the test-scoped
+      seccomp/AppArmor profiles, and a registry selector for builder egress.
+      The harness confirmed the scoped tag via the runtime-visible alias,
+      immutable tag/digest inspect, Compose run, docker run --pull=never, a
+      second Pod run, and a same-tag rebuild preserving the old image ID. An
+      earlier run used a supervisor-supplied external fixture before the
+      managed-transport gate. Buildx's docker driver probes /grpc; the required
+      501 when the transport is unavailable makes it try its client-side
+      docker-container driver. dink rejects that privileged builder container
+      and schedules no Pod, and the harness snapshots buildx_buildkit_*
+      containers before each build and fails if one appears. The harness never
+      starts a builder itself.
 
   - name: compose-mounts
     entrypoint: e2e/mounts.sh
