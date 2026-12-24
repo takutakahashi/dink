@@ -411,8 +411,11 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   (`e2e/root-generation.sh`): foreground deletion removes the owned records, the
   old daemon returns 409 both while the root is missing and after the same name
   is recreated with a new UID, and a sibling scope in the same namespace stays
-  writable. A narrow race remains between the check and an object create;
-  Kubernetes foreground garbage collection removes such a new dependent.
+  writable. Read-only routes such as `docker info` keep working while mutations
+  fail. A separate live restart of the daemon adopted the new root UID and both
+  volume and network creation succeeded. A narrow race remains between the
+  check and an object create; Kubernetes foreground garbage collection removes
+  such a new dependent.
 - Cross-instance ownership isolation between two dink scopes in one namespace,
   including distinct IDs for identical names and cross-scope traffic denial
   (unit tests and live-verified).

@@ -46,8 +46,10 @@ This refusal path is live-verified on k3s by `e2e/root-generation.sh`: a live
 volume create succeeds, foreground deletion of the root removes the owned
 records, the old daemon returns 409 while the root is missing and again after
 the same name/metadata is recreated with a new UID, and a sibling scope in the
-same namespace stays writable. That scenario is destructive by design; restart
-the affected daemon afterwards so it adopts the recreated generation.
+same namespace stays writable, while read-only routes such as `docker info`
+continue to answer. A separate live restart adopted the new UID and both volume
+and network creation succeeded again. That scenario is destructive by design;
+restart the affected daemon afterwards so it adopts the recreated generation.
 
 ## Compatibility backlog
 
