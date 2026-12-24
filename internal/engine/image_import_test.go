@@ -9,12 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	reg "github.com/google/go-containerregistry/pkg/registry"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/ulikunitz/xz"
 )
 
 func importedArchive(t *testing.T, files map[string]string) []byte {
@@ -138,6 +140,83 @@ func TestImageImportAppliesChanges(t *testing.T) {
 	}
 }
 
+func xzBytes(t *testing.T, value []byte) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	writer, err := xz.NewWriter(&out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write(value); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// Docker import accepts bzip2 and xz wrappers in addition to identity, gzip,
+// and zstd. dink decodes bzip2/xz into a bounded identity-tar staging file
+// because tarball.LayerFromFile only understands the other formats.
+func TestImageImportAcceptsBzip2Archive(t *testing.T) {
+	engine, _ := importTestEngine(t)
+	fixture, err := os.ReadFile("testdata/import-rootfs.tar.bz2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/images/create?fromSrc=-&repo=example.test/dink/bzipped&tag=latest", bytes.NewReader(fixture))
+	response := httptest.NewRecorder()
+	if err := engine.pullImage(response, request); err != nil {
+		t.Fatalf("bzip2 import handler: %v", err)
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("bzip2 import returned %d: %s", response.Code, response.Body.String())
+	}
+	record, err := engine.findImage(context.Background(), "example.test/dink/bzipped:latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(record.ID, "sha256:") {
+		t.Fatalf("image ID = %q, want a config digest", record.ID)
+	}
+}
+
+func TestImageImportAcceptsXZArchive(t *testing.T) {
+	engine, _ := importTestEngine(t)
+	archive := importedArchive(t, map[string]string{"etc/xz": "compressed\n"})
+	request := httptest.NewRequest(http.MethodPost, "/images/create?fromSrc=-&repo=example.test/dink/xzipped&tag=latest", bytes.NewReader(xzBytes(t, archive)))
+	response := httptest.NewRecorder()
+	if err := engine.pullImage(response, request); err != nil {
+		t.Fatalf("xz import handler: %v", err)
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("xz import returned %d: %s", response.Code, response.Body.String())
+	}
+	if _, err := engine.findImage(context.Background(), "example.test/dink/xzipped:latest"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestImageImportRejectsOversizedDecodedArchive(t *testing.T) {
+	engine, _ := importTestEngine(t)
+	backend := engine.images.(RegistryImageBackend)
+	// The compressed fixture is only 113 bytes, so the wire limit passes while
+	// the 2048-byte decoded tar exceeds this smaller decode budget.
+	backend.MaxBytes = 256
+	engine.images = backend
+	fixture, err := os.ReadFile("testdata/import-rootfs.tar.bz2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/images/create?fromSrc=-&repo=example.test/dink/toolarge:1", bytes.NewReader(fixture))
+	response := httptest.NewRecorder()
+	err = engine.pullImage(response, request)
+	if statusOf(err) != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized decoded import error = %v, want 413", err)
+	}
+}
+
 func TestImageImportRejectsUnsafePathsAndCompression(t *testing.T) {
 	engine, _ := importTestEngine(t)
 	unsafe := importedArchive(t, map[string]string{"../escape": "x"})
@@ -147,6 +226,8 @@ func TestImageImportRejectsUnsafePathsAndCompression(t *testing.T) {
 	if statusOf(err) != http.StatusBadRequest {
 		t.Fatalf("unsafe path import error = %v, want 400", err)
 	}
+	// A malformed bzip2 stream is accepted by the decoder lookup and rejected
+	// when decompression runs, not because bzip2 itself is unsupported.
 	bzip := []byte{'B', 'Z', 'h', '9', 0, 0, 0, 0}
 	request = httptest.NewRequest(http.MethodPost, "/images/create?fromSrc=-&repo=example.test/dink/unsafe:2", bytes.NewReader(bzip))
 	response = httptest.NewRecorder()

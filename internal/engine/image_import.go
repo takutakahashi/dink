@@ -37,6 +37,11 @@ type ImportOptions struct {
 	Author string
 }
 
+// defaultImageImportMaxBytes mirrors the engine's default image archive size
+// limit so value literals that do not set RegistryImageBackend.MaxBytes still
+// enforce a bounded decode.
+const defaultImageImportMaxBytes = int64(4 << 30)
+
 // importImageHandler implements the import branch of POST /images/create.
 // Docker expresses import as fromSrc=<source>; the pull branch uses fromImage
 // instead, so the two cannot be confused by a well-formed client.
@@ -135,10 +140,31 @@ func (b RegistryImageBackend) Import(ctx context.Context, archive io.Reader, opt
 	if size == 0 {
 		return ImageRecord{}, fail(400, "image archive is empty")
 	}
-	if err := validateImportTar(path); err != nil {
+	limit := b.MaxBytes
+	if limit <= 0 {
+		limit = defaultImageImportMaxBytes
+	}
+	// tarball.LayerFromFile understands identity, gzip, and zstd streams. Docker
+	// also accepts bzip2 and xz for import, so decode those into a bounded
+	// identity-tar staging file before validation and upload.
+	compression, err := detectImportCompression(path)
+	if err != nil {
 		return ImageRecord{}, err
 	}
-	layer, err := tarball.LayerFromFile(path)
+	layerPath := path
+	switch compression {
+	case archiveCompressionBzip2, archiveCompressionXZ:
+		decodedPath, err := decodeImportArchive(path, compression, limit)
+		if err != nil {
+			return ImageRecord{}, err
+		}
+		defer os.Remove(decodedPath)
+		layerPath = decodedPath
+	}
+	if err := validateImportTar(layerPath); err != nil {
+		return ImageRecord{}, err
+	}
+	layer, err := tarball.LayerFromFile(layerPath)
 	if err != nil {
 		return ImageRecord{}, fail(400, "image archive is not a readable tar layer: %v", err)
 	}
@@ -261,9 +287,71 @@ func (b RegistryImageBackend) Import(ctx context.Context, archive io.Reader, opt
 	return record, nil
 }
 
+// detectImportCompression identifies the compression wrapper on a spooled
+// image archive. zstd is intentionally reported as identity because
+// tarball.LayerFromFile decodes it; bzip2 and xz are decoded by Import itself.
+func detectImportCompression(path string) (archiveCompression, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("open image archive: %w", err)
+	}
+	defer file.Close()
+	prefix := make([]byte, len(xzArchiveMagic))
+	n, err := io.ReadFull(file, prefix)
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+		return "", fmt.Errorf("read image archive header: %w", err)
+	}
+	return detectArchiveCompression(prefix[:n]), nil
+}
+
+// decodeImportArchive expands a bzip2 or xz archive into a bounded staging
+// file. The decoded byte limit matches the wire limit so a small compressed
+// stream cannot expand without bound.
+func decodeImportArchive(path string, compression archiveCompression, limit int64) (string, error) {
+	source, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("open image archive: %w", err)
+	}
+	defer source.Close()
+	decoder, err := decodeArchiveStream(compression, source)
+	if err != nil {
+		return "", fail(400, "decompress image archive: %v", err)
+	}
+	defer decoder.Close()
+	decoded, err := os.CreateTemp("", "dink-image-import-decoded-*")
+	if err != nil {
+		return "", fmt.Errorf("create decoded image archive: %w", err)
+	}
+	name := decoded.Name()
+	if err := decoded.Chmod(0o600); err != nil {
+		_ = decoded.Close()
+		_ = os.Remove(name)
+		return "", fmt.Errorf("secure decoded image archive: %w", err)
+	}
+	// Copy one byte past the limit so an oversized stream is detected without
+	// writing unbounded data to disk.
+	written, copyErr := io.Copy(decoded, io.LimitReader(decoder, limit+1))
+	closeErr := decoded.Close()
+	if copyErr != nil {
+		_ = os.Remove(name)
+		return "", fail(400, "decompress image archive: %v", copyErr)
+	}
+	if closeErr != nil {
+		_ = os.Remove(name)
+		return "", fmt.Errorf("close decoded image archive: %w", closeErr)
+	}
+	if written > limit {
+		_ = os.Remove(name)
+		return "", fail(413, "decompressed image archive exceeds the configured size limit")
+	}
+	return name, nil
+}
+
 // validateImportTar rejects garbage before dink pushes a layer that kubelet
-// cannot unpack. It accepts gzip and zstd containers because tarball.LayerFromFile
-// detects those; other compression formats are rejected with an explicit error.
+// cannot unpack. It accepts identity, gzip, and zstd streams because
+// tarball.LayerFromFile detects those. bzip2 and xz are decoded to identity tar
+// by Import before this check, so they are rejected here only if that step was
+// bypassed.
 func validateImportTar(path string) error {
 	file, err := os.Open(path)
 	if err != nil {

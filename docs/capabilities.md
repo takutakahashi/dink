@@ -294,10 +294,13 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   mount cannot be recovered from inside the container, so it is absent rather
   than filled with stale content. It reads the first tar header before sending
   `200` so a missing `tar` executable or a failed exec returns an explicit
-  `500`, never a false-success archive. Running-only; stopped export has no
-  retained filesystem. Unit-tested (including a real-tar rootfs-present /
-  volume-sentinel-absent check) and live-verified through the checked-in
-  archive scenario, which confirms a rootfs file survives while named-volume
+  `500`, never a false-success archive. If the tar process fails after the
+  `200` has been committed, dink aborts the connection instead of finishing
+  the chunked body, so a truncated stream is not reported as a clean success.
+  Running-only; stopped export has no retained filesystem. Unit-tested
+  (including a real-tar rootfs-present / volume-sentinel-absent check and the
+  post-header abort) and live-verified through the checked-in archive
+  scenario, which confirms a rootfs file survives while named-volume
   data and live pseudo-filesystems are omitted.
 - Container rename (`POST /containers/{id}/rename`) updates name lookup without
   changing the Docker container ID, rejects a name already used by another
@@ -355,12 +358,14 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
 - `POST /images/create?fromSrc=-` implements local `docker import`: the
   supplied root filesystem tar is spooled and validated without extracting any
   member, built as one OCI layer, and pushed through the configured registry
-  handoff. Uncompressed, gzip, and zstd inputs are accepted; URL sources,
-  bzip2/xz inputs, unsafe paths, and unsupported `--change` instructions are
-  rejected explicitly. The supported changes are CMD, ENTRYPOINT, ENV, LABEL,
-  EXPOSE, USER, WORKDIR, VOLUME, STOPSIGNAL, and MAINTAINER; an empty repository
-  creates an untagged image. Unit-tested only; it requires `--registry-push` and
-  has no checked-in live scenario yet.
+  handoff. Identity, gzip, bzip2, xz, and zstd inputs are accepted; bzip2 and xz
+  are decoded into a bounded identity-tar staging file before validation so the
+  decoded size is limited as well as the wire size. URL sources, unsafe paths,
+  and unsupported `--change` instructions are rejected explicitly. The
+  supported changes are CMD, ENTRYPOINT, ENV, LABEL, EXPOSE, USER, WORKDIR,
+  VOLUME, STOPSIGNAL, and MAINTAINER; an empty repository creates an untagged
+  image. Unit-tested only; it requires `--registry-push` and has no checked-in
+  live scenario yet.
 - `POST /commit` creates an image from a running owned container. The rootfs
   archive uses the same bounded, mount-excluding export stream as
   `GET /containers/{id}/export` (including omission of kubelet-generated
@@ -547,10 +552,11 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   dink is not supported. Images must come from a registry pull or a configured
   `/images/load` registry handoff.
 - `docker import` requires the configured registry handoff. It accepts a local
-  archive on stdin and rejects URL sources, bzip2/xz compression, unsafe tar
-  members, and Dockerfile `--change` instructions outside CMD, ENTRYPOINT, ENV,
-  LABEL, EXPOSE, USER, WORKDIR, VOLUME, STOPSIGNAL, and MAINTAINER. Importing an
-  untagged archive and the full change set are unit-tested, not live-verified.
+  archive on stdin in identity, gzip, bzip2, xz, or zstd form and rejects URL
+  sources, unsafe tar members, and Dockerfile `--change` instructions outside
+  CMD, ENTRYPOINT, ENV, LABEL, EXPOSE, USER, WORKDIR, VOLUME, STOPSIGNAL, and
+  MAINTAINER. Importing an untagged archive, compressed inputs, and the full
+  change set are unit-tested, not live-verified.
 - `/images/load` accepts Docker-save (manifest.json) and OCI image-layout
   (index.json) archives. Registry push authentication uses a static
   operator-provided Docker config file; private-registry push authentication has

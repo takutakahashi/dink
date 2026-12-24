@@ -219,3 +219,31 @@ func TestContainerExportClassifiesTarStartErrorBeforeHeaders(t *testing.T) {
 		t.Fatalf("tar start error export body = %q, want an explicit missing-tar message", body)
 	}
 }
+
+// After the 200 response has started, a tar-process failure must abort the
+// connection. Returning normally would let net/http write the terminal chunk,
+// and docker export could treat a truncated archive as a clean success.
+func TestContainerExportAbortsAfterProducerFailure(t *testing.T) {
+	engine, _, _ := newTestEngine(t, nil)
+	container := engine.testContainer(t, "container-export-abort", "export-abort", nil, "")
+	addArchiveTestPod(t, engine, container)
+	payload := bytes.Repeat([]byte("x"), 64<<10)
+	archive := archiveTestBytes(t, tar.Header{Name: "large.bin", Mode: 0o600, Size: int64(len(payload))}, string(payload))
+	engine.runtime = &archiveTestRuntime{output: archive, exitCode: 1, stderr: "tar: simulated failure"}
+	engine.routes()
+
+	server := httptest.NewServer(engine)
+	defer server.Close()
+	response, err := server.Client().Get(server.URL + "/containers/export-abort/export")
+	if err != nil {
+		// Aborting before the client reads the headers is also a failure signal.
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("export status = %d, want the already-committed 200", response.StatusCode)
+	}
+	if _, err := io.ReadAll(response.Body); err == nil {
+		t.Fatal("aborted export stream ended cleanly; a producer failure must not look like a complete archive")
+	}
+}

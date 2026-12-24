@@ -71,7 +71,9 @@ The following Docker Engine API families remain incomplete or unsupported:
 - Container archive/copy and `GET /containers/{id}/export` support running
   containers only and require `tar` in the container image. Export streams a
   `tar -C / -cf - .` archive from the owned Pod and returns an explicit 500 if
-  the image has no `tar`. Stop deletes the backing Pod, so there is no retained
+  the image has no `tar`; if the tar process fails after the 200 response has
+  started, the connection is aborted so a truncated stream does not look like
+  a complete archive. Stop deletes the backing Pod, so there is no retained
   stopped filesystem to copy or export. Upload rejects symlinks and hardlinks.
   The Docker `noOverwriteDirNonDir` flag and explicit-root `copyUIDGID` path are
   live-verified on k3s, as are the raw archive `HEAD`/`GET` response shape and
@@ -80,10 +82,12 @@ The following Docker Engine API families remain incomplete or unsupported:
 - Registry search. Docker-save image export (`GET /images/get`) and
   `POST /images/{name}/push` are implemented for images with a recorded
   immutable digest; nested-repository push was live-verified on k3s.
-- `docker import` accepts a local/gzip/zstd filesystem archive on stdin and
-  requires the configured registry handoff. URL import, bzip2/xz archives, and
-  Dockerfile `--change` instructions outside the implemented set are rejected
-  explicitly rather than partially applied.
+- `docker import` accepts a local filesystem archive on stdin in identity,
+  gzip, bzip2, xz, or zstd form and requires the configured registry handoff.
+  Bzip2 and xz are decoded into a bounded identity-tar staging file before
+  validation and upload. URL import and Dockerfile `--change` instructions
+  outside the implemented set are rejected explicitly rather than partially
+  applied.
 - Legacy `POST /build` and the legacy HTTP `/session` build path; modern
   Compose/Buildx `/grpc` requires the opt-in managed rootless BuildKit builder
   (`--buildkit-image` plus the push/runtime handoff). An explicitly configured

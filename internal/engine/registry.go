@@ -37,6 +37,10 @@ const (
 type RegistryImageBackend struct {
 	PushRepository    string
 	RuntimeRepository string
+	// MaxBytes bounds the wire and decoded size of a registry image archive.
+	// Zero falls back to the engine default so value literals used by tests and
+	// callers keep working.
+	MaxBytes int64
 	// AllowHTTP is the explicit test-only opt-in. go-containerregistry selects
 	// plaintext automatically for loopback and RFC1918 registries, so dink must
 	// reject those unless the operator acknowledged it.
@@ -60,6 +64,7 @@ func newRegistryImageBackend(cfg Config, rootUID string) (RegistryImageBackend, 
 	backend := RegistryImageBackend{
 		PushRepository: cfg.RegistryPush, RuntimeRepository: cfg.RegistryRuntime,
 		InstanceIdentity: identity, AllowHTTP: cfg.RegistryAllowHTTP,
+		MaxBytes: cfg.ImageLoadMaxBytes,
 	}
 	if cfg.RegistryPush != "" {
 		if _, err := scopedRepository(cfg.RegistryPush, identity, "startup"); err != nil {

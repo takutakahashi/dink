@@ -148,9 +148,11 @@ func (e *Engine) exportContainer(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	if failure := archiveExecFailure(execResult, nil); failure != nil {
-		// The response body has already started. Closing the connection is the
-		// only honest signal available; do not append an error to the tar stream.
+		// The response body has already started. A normal return would finish the
+		// chunked response cleanly, so abort the connection instead of appending
+		// an error to the tar stream.
 		e.logf("container export %s failed after streaming began: %v", c.Name, failure)
+		abortTarResponse()
 	}
 	return nil
 }

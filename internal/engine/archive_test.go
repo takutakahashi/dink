@@ -283,6 +283,33 @@ func TestContainerArchiveDownloadStreamsTarAndStatHeader(t *testing.T) {
 	}
 }
 
+// A raw archive GET commits a 200 before the rest of the tar is streamed. If
+// the tar process then fails, the handler must abort the connection rather than
+// return and let net/http finish the chunked body as a clean response.
+func TestContainerArchiveGetAbortsAfterProducerFailure(t *testing.T) {
+	engine, _, _ := newTestEngine(t, nil)
+	container := engine.testContainer(t, "container-archive-abort", "archive-abort", nil, "")
+	addArchiveTestPod(t, engine, container)
+	payload := bytes.Repeat([]byte("y"), 64<<10)
+	archive := archiveTestBytes(t, tar.Header{Name: "payload.txt", Mode: 0o600, Size: int64(len(payload))}, string(payload))
+	engine.runtime = &archiveTestRuntime{output: archive, exitCode: 1, stderr: "tar: simulated failure"}
+	engine.routes()
+
+	server := httptest.NewServer(engine)
+	defer server.Close()
+	response, err := server.Client().Get(server.URL + "/containers/archive-abort/archive?path=" + url.QueryEscape("/work/payload.txt"))
+	if err != nil {
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("archive GET status = %d, want the already-committed 200", response.StatusCode)
+	}
+	if _, err := io.ReadAll(response.Body); err == nil {
+		t.Fatal("aborted archive stream ended cleanly; a producer failure must not look like a complete tar")
+	}
+}
+
 func TestContainerArchiveDownloadDirectoryContentsUsesRootRelativeMembers(t *testing.T) {
 	engine, _, _ := newTestEngine(t, nil)
 	container := engine.testContainer(t, "container-archive-contents", "archive-contents", nil, "")

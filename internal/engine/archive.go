@@ -405,6 +405,16 @@ func archiveExecFailure(result archiveExecResult, fallback error) error {
 	return fallback
 }
 
+// abortTarResponse terminates a tar stream whose 200 response has already
+// started. Returning normally lets net/http write the terminal chunk, so a
+// tar process that failed mid-stream would look like a complete archive to
+// docker cp and docker export clients. Panicking with http.ErrAbortHandler
+// makes the server drop the connection without that terminal chunk, so the
+// client observes a truncated response instead of a silent success.
+func abortTarResponse() {
+	panic(http.ErrAbortHandler)
+}
+
 // readArchiveStat consumes only the prefix needed to learn the requested
 // entry's stat. The returned prefix is the exact bytes that must be forwarded
 // in a GET response, including any PAX/GNU extension records that precede the
@@ -556,10 +566,11 @@ func (e *Engine) containerArchiveGet(w http.ResponseWriter, r *http.Request) err
 		return nil
 	}
 	if failure := archiveExecFailure(execResult, nil); failure != nil {
-		// Headers and part of the archive may already have been sent. The
-		// connection is closed by the server after this handler returns, which is
-		// the only honest signal available once a response has started.
+		// Headers and part of the archive may already have been sent. A normal
+		// return would finish the chunked response cleanly, so abort the
+		// connection to preserve the failure signal.
 		e.logf("container archive %s:%s failed after streaming began: %v", c.Name, clean, failure)
+		abortTarResponse()
 	}
 	return nil
 }
