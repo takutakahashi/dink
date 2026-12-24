@@ -376,6 +376,39 @@ members. Finally it stops the container and issues a raw v1.53 commit, which
 must return 501 with the non-retained-filesystem explanation. The equivalent
 probe was live-verified on k3s; the script requires `jq`, `tar`, and `curl`.
 
+## Container filesystem diff
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+./e2e/diff.sh
+```
+
+The container image must provide `tar`, and the daemon must be able to read the
+image's immutable runtime digest from its configured registry handoff. dink
+has no daemon-side writable layer: it reconstructs the base tree from the
+image manifest digest's layer tars and AUFS whiteouts, then streams metadata
+from the owned Kubernetes Pod using the same exclusions as `docker export`.
+No host filesystem is read.
+
+The scenario creates files under `/tmp`, appends to and chmods `/etc/passwd`,
+deletes `/etc/group`, and writes sentinels through a named volume and tmpfs.
+It requires `A` (add), `C` (modify), and `D` (delete) entries, surviving
+ancestor directories, ascending path order, and no false modifications of
+untouched base files. Named-volume, tmpfs, `/proc`, `/sys`, `/dev`, the dink
+gate, and kubelet-generated `/etc/hosts`, `/etc/hostname`, and
+`/etc/resolv.conf` must stay hidden. It also checks that the container ID and
+Pod start time do not change, then stops the container and requires the raw
+v1.53 changes request to return `409` with a running-container explanation.
+
+Limits: the container must be running because stop deletes its Pod and
+writable filesystem; an image without an immutable registry digest returns
+`501`, and a registry read failure returns `502`. Directories may be
+synthesized when a tar omits a parent. The base tree is rebuilt per request,
+so very large images can be expensive and hit the explicit entry/byte caps
+instead of exhausting the daemon. File contents are never read, so edits that
+preserve size and mtime are not reported; capability/xattr-only changes are
+also outside the standard-tar metadata comparison.
+
 ## Container kill signals
 
 ```bash

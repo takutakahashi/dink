@@ -722,8 +722,8 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   limit; inspect reports the desired `HostConfig`, while Pod
   `PodResizePending`/`PodResizeInProgress` conditions report actual progress.
   The daemon Role needs `update` on `pods/resize` only for this route.
-- `docker diff`, `docker checkpoint`, Swarm operations, plugin lifecycle
-  operations, and volume drivers are not implemented.
+- `docker checkpoint`, Swarm operations, plugin lifecycle operations, and
+  volume drivers are not implemented.
   Listing/inspecting the (always empty) plugin set and inactive Swarm reads are
   supported as described above.
 - Container archive/copy and `docker export` (`GET /containers/{id}/export`)
@@ -741,6 +741,20 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   plus `copyUIDGID` for explicit root (`0:0`) converting archive ownership
   `1234:2345` to `0:0`. Non-root and name-based ownership resolution remain
   unit-tested only.
+- `GET /containers/{id}/changes` (`docker diff`) is implemented for running
+  containers without a runtime-specific writable-layer API. dink reconstructs
+  the base filesystem from the image's immutable registry manifest digest
+  (layer tars plus AUFS whiteouts) and compares it with metadata streamed from
+  the owned Pod using the same exclusions as `docker export`. Named-volume,
+  tmpfs, pseudo-filesystem, dink gate, and kubelet-generated `/etc` mount
+  contents stay hidden, and untouched base files are not reported as modified.
+  An image without an immutable registry digest returns 501; a registry read
+  failure returns 502. Stop deletes the Pod and its writable rootfs, so a
+  stopped container returns 409 instead of a fabricated diff. The comparison
+  never reads the daemon or node filesystem. Because the live stream is a
+  standard tar and file contents are never read, capability/xattr-only changes
+  are not compared; Docker also ignores content, so size/mtime-preserving edits
+  are likewise not reported.
 - Kubernetes attach/log streams do not preserve stdout/stderr separation when
   the attach-before-start path falls back to logs; combined output is emitted
   on the stdout stream. TTY streams are raw and non-TTY exec streams are

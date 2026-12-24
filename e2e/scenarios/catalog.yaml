@@ -135,6 +135,41 @@ scenarios:
       members, and the stopped raw commit returned 501. docker pause is not
       supported for a PID-1 workload, so the client must pass --no-pause.
 
+  - name: container-diff
+    entrypoint: e2e/diff.sh
+    timeout_seconds: 300
+    prerequisites:
+      dink: >-
+        running daemon that can read the container image's immutable runtime
+        digest from its configured registry (normal --registry-push/
+        --registry-runtime handoff)
+      registry: daemon-reachable runtime registry holding the pulled image layers
+      client: docker CLI, curl, jq
+      image: image with tar in PATH (default busybox:1.37)
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+    covers:
+      - docker diff reports added files and directories, a modified base file, and a deleted base file
+      - surviving ancestor directories of a change are reported as modified
+      - named-volume, tmpfs, /proc, /sys, /dev, and dink gate contents stay hidden
+      - kubelet-generated /etc/hosts, /etc/hostname, and /etc/resolv.conf stay hidden
+      - paths are sorted and untouched base files are not reported as modified
+      - the comparison does not restart the Pod or disturb the writable rootfs
+      - raw v1.53 changes of a stopped container returns 409 with a running-container reason
+    cleanup:
+      - removes only the scenario container, named volume, and temporary directory
+    note: >-
+      dink reconstructs the base tree from the image manifest digest's layer
+      tars and whiteouts, then streams live metadata from the owned Pod with
+      the same exclusions as docker export. The image must therefore be
+      readable from its immutable registry digest; local-only images without a
+      digest return 501 and registry read failures return 502. Stopped
+      containers return 409 because stop deletes the Pod and its writable
+      filesystem. Checked in with unit coverage; live k3s verification is
+      pending for this scenario.
+
   - name: container-kill-signal
     entrypoint: e2e/kill-signal.sh
     timeout_seconds: 180

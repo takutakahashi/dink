@@ -1352,6 +1352,7 @@ func (e *Engine) containerRoutes() {
 	e.handle("GET /containers/{id}/archive", false, e.containerArchiveGet)
 	e.handle("PUT /containers/{id}/archive", false, e.containerArchivePut)
 	e.handle("GET /containers/{id}/export", false, e.exportContainer)
+	e.handle("GET /containers/{id}/changes", false, e.containerChanges)
 	e.handle("POST /containers/create", true, e.createContainer)
 	e.handle("POST /containers/{id}/rename", true, e.renameContainer)
 	e.handle("GET /containers/json", false, e.listContainers)

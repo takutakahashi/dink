@@ -86,10 +86,16 @@ The following Docker Engine API families remain incomplete or unsupported:
   those resources. Kubelet may defer a memory limit decrease while usage is
   above the target; the requested spec remains recorded and the Pod resize
   conditions report the actual progress.
-- `docker diff` remains unsupported because dink retains no writable container
-  layer. Stop deletes the backing Pod and its rootfs, so a stopped container
-  also has no filesystem to diff. `docker cp`/`docker export` from a stopped
-  container fail for the same reason.
+- `docker diff` (`GET /containers/{id}/changes`) is implemented for running
+  containers without a runtime-specific writable-layer API. dink reconstructs
+  the base tree from the image's immutable registry manifest digest and
+  compares it with metadata streamed from the owned Pod using the same
+  exclusions as `docker export`, so named-volume, tmpfs, pseudo-filesystem,
+  dink gate, and kubelet-generated `/etc` contents stay hidden. An image
+  without an immutable digest returns 501 and a registry read failure returns
+  502. A stopped container returns 409 because stop deletes the Pod and its
+  writable rootfs; `docker cp`, `docker export`, and `docker commit` share that
+  stopped-filesystem limitation.
 - Streaming stats is implemented through the optional configured Kubernetes
   metrics source and live-verified; `POST /commit` is implemented and
   live-verified for running containers with the registry image handoff,
