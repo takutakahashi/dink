@@ -1549,13 +1549,10 @@ func (e *Engine) waitContainer(w http.ResponseWriter, r *http.Request) error {
 				code = retained
 				return true, nil
 			}
-			if condition != "removed" {
-				// The record disappeared before wait observed an exit status
-				// (for example an explicit removal by another client). Report
-				// an error rather than inventing a successful zero exit.
-				return true, fmt.Errorf("container %s was removed before its exit status was observed", c.ID)
-			}
-			return true, nil
+			// The record disappeared before any exit status was retained, for
+			// example because the record was deleted outside the daemon. Report
+			// an error for every condition rather than inventing a zero exit.
+			return true, fmt.Errorf("container %s was removed before its exit status was observed", c.ID)
 		}
 		if err != nil {
 			return false, err

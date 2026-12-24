@@ -322,49 +322,55 @@ func TestWaitOnAlreadyRemovedContainerStillReturnsNotFound(t *testing.T) {
 }
 
 func TestWaitErrorsWhenRecordVanishesWithoutRetainedExit(t *testing.T) {
-	engine, client, _ := newTestEngine(t, nil)
-	c := ContainerRecord{ID: "vanish-id", Name: "wait-vanish", Created: time.Now().UTC(), Config: ContainerConfig{Image: "busybox:1.37"}}
-	if _, err := engine.store(context.Background(), "container", c.Name, c); err != nil {
-		t.Fatal(err)
-	}
-	pod := &core.Pod{ObjectMeta: engine.metadata("pod", c.ID)}
-	pod.UID = types.UID("vanish-pod-uid")
-	pod.Labels[containerLabel] = shortID(c.ID)
-	pod.Status.Phase = core.PodRunning
-	pod.Status.ContainerStatuses = []core.ContainerStatus{{Name: workloadContainer, State: core.ContainerState{Running: &core.ContainerStateRunning{StartedAt: meta.Now()}}}}
-	if _, err := client.CoreV1().Pods(engine.namespace).Create(context.Background(), pod, meta.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	for _, condition := range []string{"next-exit", "removed"} {
+		t.Run(condition, func(t *testing.T) {
+			engine, client, _ := newTestEngine(t, nil)
+			containerID := "vanish-" + condition
+			name := "wait-vanish-" + condition
+			c := ContainerRecord{ID: containerID, Name: name, Created: time.Now().UTC(), Config: ContainerConfig{Image: "busybox:1.37"}}
+			if _, err := engine.store(context.Background(), "container", c.Name, c); err != nil {
+				t.Fatal(err)
+			}
+			pod := &core.Pod{ObjectMeta: engine.metadata("pod", c.ID)}
+			pod.UID = types.UID("vanish-pod-uid-" + condition)
+			pod.Labels[containerLabel] = shortID(c.ID)
+			pod.Status.Phase = core.PodRunning
+			pod.Status.ContainerStatuses = []core.ContainerStatus{{Name: workloadContainer, State: core.ContainerState{Running: &core.ContainerStateRunning{StartedAt: meta.Now()}}}}
+			if _, err := client.CoreV1().Pods(engine.namespace).Create(context.Background(), pod, meta.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
 
-	engine.routes()
-	server := httptest.NewServer(engine)
-	defer server.Close()
-	response, err := http.Post(server.URL+"/containers/wait-vanish/wait?condition=next-exit", "application/json", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
+			engine.routes()
+			server := httptest.NewServer(engine)
+			defer server.Close()
+			response, err := http.Post(server.URL+"/containers/"+name+"/wait?condition="+condition, "application/json", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
 
-	record, _, err := engine.findContainer(context.Background(), c.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := engine.removeRecord(context.Background(), record); err != nil {
-		t.Fatal(err)
-	}
+			record, _, err := engine.findContainer(context.Background(), c.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := engine.removeRecord(context.Background(), record); err != nil {
+				t.Fatal(err)
+			}
 
-	body := make(chan string, 1)
-	go func() {
-		content, _ := io.ReadAll(response.Body)
-		body <- string(content)
-	}()
-	select {
-	case content := <-body:
-		if !strings.Contains(content, `"Error"`) {
-			t.Fatalf("wait on vanished record returned %q, want an error instead of a zero exit", content)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("wait did not complete after the record vanished")
+			body := make(chan string, 1)
+			go func() {
+				content, _ := io.ReadAll(response.Body)
+				body <- string(content)
+			}()
+			select {
+			case content := <-body:
+				if !strings.Contains(content, `"Error"`) || !strings.Contains(content, `"Message"`) {
+					t.Fatalf("wait on vanished record returned %q, want an error instead of a zero exit", content)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("wait did not complete after the record vanished")
+			}
+		})
 	}
 }
 
