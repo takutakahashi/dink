@@ -319,6 +319,19 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   changing the Docker container ID, rejects a name already used by another
   owned container, validates DNS-label names, and publishes a `rename` event.
   Unit-tested; the main `e2e/run.sh` lifecycle also exercises it.
+- Container listing (`GET /containers/json`) returns the newest-created
+  container first, like Docker, and supports `all`, `limit`, and the `name`
+  (regular expression matching the name with or without its leading slash),
+  `id`, `label`, `status` (implies `all`), `health`, `exited`, `ancestor`,
+  `network`, `volume`, `publish`, `expose`, and `is-task` filters.
+  `since`/`before` resolve an exact ID, ID prefix, or name and act as exclusive
+  bounds in the sorted list; a positive `limit` includes stopped containers
+  like Docker's `--last`. Unknown filter keys and malformed status, health,
+  exit-code, port, or boolean values return 400. `ancestor` matches the
+  recorded container image ID directly; dink does not retain a local image
+  parent graph, so an ancestor reached only through a derived image does not
+  match. Unit-tested, with a checked-in `e2e/ps-filters.sh` scenario for the
+  live CLI paths.
 - Container top (`GET /containers/{id}/top`) runs `ps -ef`, or the bounded
   `ps_args` query value, in the owned running Pod's workload container and
   returns Docker-shaped `Titles`/`Processes` arrays. It requires the image to

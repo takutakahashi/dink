@@ -76,6 +76,19 @@ expected to be zero because Kubernetes metrics do not provide them. The
 scenario is live-verified on k3s against a cluster that serves PodMetrics,
 including the bounded cold-start retry and the stopped-container 409.
 
+## Container list ordering and filters
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+./e2e/ps-filters.sh
+```
+
+The scenario creates three containers and one exited container, then checks
+that `docker ps -a` is newest-first, `--last N` returns the newest N including
+stopped containers, `before`/`since` are exclusive and resolve names or ID
+prefixes, `status` implies all, and `exited`/`name` select the expected
+container. It also confirms unknown and malformed filter values are rejected.
+
 ## Two dink instances in one namespace
 
 Start a second daemon with the same kubeconfig/namespace and a different

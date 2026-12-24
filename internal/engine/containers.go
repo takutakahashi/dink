@@ -1473,12 +1473,60 @@ func (e *Engine) listContainers(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := validateListFilters(filters); err != nil {
+		return err
+	}
+	showAll := queryTrue(r, "all")
+	for _, status := range filters["status"] {
+		if !dockerContainerStates[status] {
+			return fail(400, "invalid filter 'status=%s': invalid container state", status)
+		}
+		// Docker implies all=true when a status filter is present.
+		showAll = true
+	}
+	for _, health := range filters["health"] {
+		if !dockerHealthStates[health] {
+			return fail(400, "invalid filter 'health=%s': invalid health status", health)
+		}
+	}
+	limit, err := parseListLimit(r.URL.Query().Get("limit"))
+	if err != nil {
+		return err
+	}
+	exitCodes, err := parseListExitCodes(filters["exited"])
+	if err != nil {
+		return err
+	}
+	isTask, isTaskSet, err := parseListBoolFilter("is-task", filters["is-task"])
+	if err != nil {
+		return err
+	}
+	publish, err := parseListPortFilter("publish", filters["publish"])
+	if err != nil {
+		return err
+	}
+	expose, err := parseListPortFilter("expose", filters["expose"])
+	if err != nil {
+		return err
+	}
+	ancestors, err := e.resolveAncestors(r.Context(), filters["ancestor"])
+	if err != nil {
+		return err
+	}
+	beforeID, err := e.resolveListReference(r.Context(), filters["before"])
+	if err != nil {
+		return err
+	}
+	sinceID, err := e.resolveListReference(r.Context(), filters["since"])
+	if err != nil {
+		return err
+	}
+	nameFilter := compileNameFilters(filters["name"])
 	records, err := e.records(r.Context(), "container")
 	if err != nil {
 		return err
 	}
-	showAll := queryTrue(r, "all")
-	result := []object{}
+	entries := make([]containerListEntry, 0, len(records))
 	for i := range records {
 		var c ContainerRecord
 		if err := json.Unmarshal([]byte(records[i].Data["record"]), &c); err != nil {
@@ -1488,14 +1536,43 @@ func (e *Engine) listContainers(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		state := e.stateFor(r.Context(), c, pod)
-		if !showAll && !state.Running && state.Status != "restarting" {
+		entries = append(entries, containerListEntry{record: c, state: e.stateFor(r.Context(), c, pod), pod: pod})
+	}
+	sortContainerList(entries)
+	result := []object{}
+	for _, entry := range entries {
+		c, state := entry.record, entry.state
+		// Docker's before/since are exclusive bounds in newest-first order.
+		if beforeID != "" {
+			if c.ID == beforeID {
+				beforeID = ""
+			}
+			continue
+		}
+		if sinceID != "" && c.ID == sinceID {
+			break
+		}
+		if limit > 0 && len(result) >= limit {
+			break
+		}
+		// A non-zero limit implies all states, like Docker's --last.
+		if !showAll && limit <= 0 && !state.Running && state.Status != "restarting" {
+			continue
+		}
+		if isTaskSet && isTask {
+			// dink has no Swarm tasks, so is-task=true matches nothing.
 			continue
 		}
 		if !matchesLabels(c.Config.Labels, filters["label"]) ||
-			!matchesAny(filters["name"], func(value string) bool { return strings.Contains(c.Name, strings.TrimPrefix(value, "/")) }) ||
+			!nameFilter.match(c.Name) ||
 			!matchesAny(filters["id"], func(value string) bool { return strings.HasPrefix(c.ID, value) }) ||
-			!matchesAny(filters["status"], func(value string) bool { return value == state.Status }) {
+			!matchesAny(filters["status"], func(value string) bool { return value == state.Status }) ||
+			!matchesAny(filters["health"], func(value string) bool { return value == containerHealth(state) }) ||
+			!matchContainerExit(exitCodes, state) ||
+			!matchContainerAncestor(ancestors, c) ||
+			!matchContainerNetwork(filters["network"], c) ||
+			!matchContainerVolumes(filters["volume"], c) ||
+			!matchContainerPorts(publish, expose, c) {
 			continue
 		}
 		result = append(result, object{
@@ -1503,7 +1580,7 @@ func (e *Engine) listContainers(w http.ResponseWriter, r *http.Request) error {
 			"State": state.Status, "Status": containerSummaryStatus(c, state), "Image": c.Config.Image, "ImageID": c.ImageID,
 			"Command": strings.Join(append(append([]string{}, c.Command...), c.Args...), " "),
 			"Labels":  c.Config.Labels, "Ports": portsSummary(c.PublishedPorts), "Mounts": []object{},
-			"NetworkSettings": object{"Networks": networkSettingsSummary(c, pod)},
+			"NetworkSettings": object{"Networks": networkSettingsSummary(c, entry.pod)},
 		})
 	}
 	jsonResponse(w, 200, result)

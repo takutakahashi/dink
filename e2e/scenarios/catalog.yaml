@@ -780,7 +780,34 @@ scenarios:
     cleanup:
       - force-removes the container record created by the scenario
     note: >-
-      The filter/exec-action shape was live-probed by the supervisor on
-      6f0a4d8, which also found that --since returned no past events. The
-      bounded replay and the checked-in scenario were added afterwards and are
-      pending the next supervisor live run.
+      Live-verified by the supervisor on 0e27cef on k3s: filtered exec
+      lifecycle, since/until replay exactly once, the inverted-range 400, exact
+      start matching, and the label/familiar-image filters all passed; the
+      raw v1.53 type[] form for system/df was verified separately on 32dd880.
+
+  - name: container-list-filters
+    entrypoint: e2e/ps-filters.sh
+    timeout_seconds: 180
+    prerequisites:
+      dink: running daemon
+      client: docker CLI
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+    covers:
+      - GET /containers/json returns the newest-created container first
+      - --last/limit returns the newest containers and includes stopped states
+      - before and since are exclusive and resolve a name or container-ID prefix
+      - a status filter implies all=true
+      - exited and name filters select the expected container
+      - publish/expose filters return no matches for unconfigured ports
+      - unknown and malformed filter values are rejected
+    cleanup:
+      - force-removes the container records created by the scenario
+    note: >-
+      Unit-tested for ordering, bounds, limit, and the status, health, exited,
+      name, ancestor, network, volume, publish, expose, and is-task filters, plus
+      unknown-key rejection. The ancestor filter matches the recorded container
+      image ID directly; dink does not retain a local image parent graph, so an
+      ancestor reached only through a derived image does not match.
