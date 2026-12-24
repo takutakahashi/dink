@@ -225,7 +225,7 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   the `OomKillDisable`/canonical-reference fixes above were each re-verified
   live after landing.
 
-## Implemented, unit-tested, not yet live-verified
+## Implemented with unit tests (live status noted per item)
 - `docker events` streaming (filtered event subscriptions, slow-consumer drop
   behavior).
 - Detached exec stdout/stderr frame capture (attached and non-interactive exec
