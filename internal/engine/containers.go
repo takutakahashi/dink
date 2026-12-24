@@ -143,6 +143,11 @@ func (e *Engine) stateFor(ctx context.Context, c ContainerRecord, p *core.Pod) C
 		}
 	}
 	state.Paused = state.Running && c.Paused
+	if state.Paused {
+		// Docker keeps Running and Paused both true but reports the container
+		// state as "paused" once the freezer has stopped it.
+		state.Status = "paused"
+	}
 	return state
 }
 
@@ -1470,7 +1475,7 @@ func (e *Engine) listContainers(w http.ResponseWriter, r *http.Request) error {
 		}
 		result = append(result, object{
 			"Id": c.ID, "Names": []string{"/" + c.Name}, "Created": c.Created.Unix(),
-			"State": state.Status, "Status": state.Status, "Image": c.Config.Image, "ImageID": c.ImageID,
+			"State": state.Status, "Status": containerSummaryStatus(c, state), "Image": c.Config.Image, "ImageID": c.ImageID,
 			"Command": strings.Join(append(append([]string{}, c.Command...), c.Args...), " "),
 			"Labels":  c.Config.Labels, "Ports": portsSummary(c.PublishedPorts), "Mounts": []object{},
 			"NetworkSettings": object{"Networks": networkSettingsSummary(c, pod)},
@@ -1478,6 +1483,66 @@ func (e *Engine) listContainers(w http.ResponseWriter, r *http.Request) error {
 	}
 	jsonResponse(w, 200, result)
 	return nil
+}
+
+// containerSummaryStatus renders the human-readable Status column of
+// GET /containers/json. State stays the raw Docker state used by the status
+// filter; Status mirrors Docker's presentation such as "Up 2 minutes",
+// "Paused" or "Exited (0) 5 seconds ago".
+func containerSummaryStatus(c ContainerRecord, state ContainerState) string {
+	switch state.Status {
+	case "paused":
+		return "Paused"
+	case "running":
+		started := c.Created
+		if value, err := time.Parse(time.RFC3339Nano, state.StartedAt); err == nil {
+			started = value
+		}
+		return "Up " + humanDuration(time.Since(started))
+	case "restarting":
+		return "Restarting"
+	case "exited":
+		finished := time.Now()
+		if value, err := time.Parse(time.RFC3339Nano, state.FinishedAt); err == nil {
+			finished = value
+		}
+		return fmt.Sprintf("Exited (%d) %s ago", state.ExitCode, humanDuration(time.Since(finished)))
+	case "dead":
+		return "Dead"
+	default:
+		return "Created"
+	}
+}
+
+// humanDuration follows Docker's coarse duration rounding closely enough for
+// the ps Status column without depending on its units package.
+func humanDuration(value time.Duration) string {
+	if value < time.Second {
+		return "Less than a second"
+	}
+	if seconds := int(value / time.Second); seconds < 60 {
+		if seconds == 1 {
+			return "1 second"
+		}
+		return fmt.Sprintf("%d seconds", seconds)
+	}
+	if minutes := int(value / time.Minute); minutes < 60 {
+		if minutes == 1 {
+			return "About a minute"
+		}
+		return fmt.Sprintf("%d minutes", minutes)
+	}
+	if hours := int(value / time.Hour); hours < 48 {
+		if hours == 1 {
+			return "About an hour"
+		}
+		return fmt.Sprintf("%d hours", hours)
+	}
+	days := int(value / (24 * time.Hour))
+	if days == 1 {
+		return "1 day"
+	}
+	return fmt.Sprintf("%d days", days)
 }
 
 func networkSettingsSummary(c ContainerRecord, pod *core.Pod) map[string]object {

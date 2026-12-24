@@ -28,6 +28,7 @@ type archiveTestRuntime struct {
 	output   []byte
 	exitCode int
 	stderr   string
+	execFunc func(ExecRequest) (int, error)
 	requests []ExecRequest
 	inputs   [][]byte
 }
@@ -40,6 +41,9 @@ func (*archiveTestRuntime) Attach(context.Context, AttachRequest) error { return
 
 func (r *archiveTestRuntime) Exec(ctx context.Context, request ExecRequest) (int, error) {
 	r.requests = append(r.requests, request)
+	if r.execFunc != nil {
+		return r.execFunc(request)
+	}
 	if request.Stdin != nil {
 		payload, err := io.ReadAll(request.Stdin)
 		if err != nil {

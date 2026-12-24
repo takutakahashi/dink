@@ -60,13 +60,15 @@ func (e *Engine) systemDF(w http.ResponseWriter, r *http.Request) error {
 		}
 		state := e.stateFor(r.Context(), c, pod)
 		usedImages[c.ImageID] = true
-		if state.Status == "running" {
+		// Paused containers are still running for accounting purposes; Docker
+		// counts them as active while their processes are frozen.
+		if state.Running {
 			activeContainers++
 		}
 		containerItems = append(containerItems, object{
 			"Id": c.ID, "Names": []string{"/" + c.Name}, "Image": c.Config.Image, "ImageID": c.ImageID,
 			"Command": strings.Join(append(append([]string{}, c.Command...), c.Args...), " "),
-			"Created": c.Created.Unix(), "State": state.Status, "Status": state.Status,
+			"Created": c.Created.Unix(), "State": state.Status, "Status": containerSummaryStatus(c, state),
 			"SizeRw": 0, "SizeRootFs": 0, "Labels": c.Config.Labels,
 			"Mounts": []object{}, "NetworkSettings": object{"Networks": networkSettingsSummary(c, pod)},
 		})

@@ -282,6 +282,26 @@ the default `SIGKILL` path reports `137`. Non-SIGKILL signals are delivered by
 executing `kill -<number> 1` in the owned workload container, so the image must
 provide `kill`; this scenario is implemented but not yet live-verified.
 
+## Container pause limitation
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+./e2e/pause.sh
+```
+
+dink does not have a cgroup freezer or an injected workload supervisor. A
+normal Kubernetes container runs its workload as PID 1, and Linux ignores
+`SIGSTOP` sent to that namespace init from inside the same PID namespace. The
+scenario therefore asserts the honest result for an ordinary BusyBox
+workload: both `docker pause` and the raw route return `501` with the PID-1 /
+freezer explanation, every process that the attempt stopped is resumed, and
+inspect/list/exec keep reporting the running container. It also checks that a
+second pause does not return a stale "already paused" conflict and that
+`docker unpause` reports the container was never paused. The paused
+inspect/list shape and exec `409` behavior are unit-tested for a runtime that
+can freeze the init; a live positive pause needs a cgroup freezer or a
+workload supervisor.
+
 ## Operator-mapped writable PVC binds
 
 Plain writable host binds are rejected. To exercise the explicit operator

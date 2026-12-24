@@ -620,13 +620,30 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   timestamps but remains unit-tested only. Lines emitted during termination
   after the capture runs, or a Pod lost to eviction/OOM before any capture, are
   not recovered.
-- `pause`/`unpause` signal `SIGSTOP`/`SIGCONT` to the processes visible inside
-  the running workload container and record the paused state; a missing `sh` or
-  `kill` returns 400. This is a snapshot of the processes at request time, not
-  Docker's cgroup freezer: kubelet exec probes or processes spawned concurrently
-  with the request are not frozen. Members of a grouped (shared network)
-  container are rejected with 501 because their gate process tracks member exit.
-  Inspect reports the paused state. Container in-place `update` returns 501.
+- `pause`/`unpause` are explicit about the missing cgroup freezer. dink runs
+  unprivileged and does not inject a workload supervisor, so the workload is
+  normally PID 1 of its container PID namespace. Linux ignores `SIGSTOP` sent
+  to the namespace init from a process in the same PID namespace. dink detects
+  that condition, resumes every process it had already stopped, and returns
+  501 explaining that Docker-compatible pause needs a cgroup freezer or a
+  workload supervisor. It never records a paused container while the init
+  keeps running; a missing `sh` or `kill` returns 400 before any state is
+  recorded. Signalling is not fire-and-forget: a bounded verification pass
+  re-reads each visible process state and only reports success once the
+  snapshot is stopped (`T`/`t`/`Z`) or resumed. Processes that disappear
+  between enumeration and signalling are tolerated, but a surviving process
+  that could not be signalled or did not reach the requested state is reported
+  as a failure, and a failed pause is rolled back. For a runtime where the
+  namespace init is stoppable (or was already stopped), the successful path
+  records the paused state: inspect reports `Status: "paused"` with
+  `Running: true` and `Paused: true`, the list endpoint reports
+  `State: "paused"` with the Docker-style `Status: "Paused"` (other states use
+  `Up ...`/`Exited (...)` summaries), and exec create and start both return 409
+  so a pre-existing exec instance cannot start during the freeze. That success
+  shape and exec rejection are unit-tested; the live E2E asserts the 501 and
+  rollback behavior for an ordinary PID-1 workload. Members of a grouped
+  (shared network) container are rejected with 501 because their gate process
+  tracks member exit. Container in-place `update` returns 501.
 - `docker diff`, `docker checkpoint`, Swarm operations, plugin lifecycle
   operations, and volume drivers are not implemented.
   Listing/inspecting the (always empty) plugin set and inactive Swarm reads are

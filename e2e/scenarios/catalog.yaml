@@ -118,6 +118,39 @@ scenarios:
       delivered by executing kill -<number> 1 inside the owned workload
       container, so scratch images without a kill executable fail explicitly.
 
+  - name: container-pause
+    entrypoint: e2e/pause.sh
+    timeout_seconds: 180
+    prerequisites:
+      dink: running daemon
+      client: docker CLI, curl
+      image: image with sh and kill in PATH (default busybox:1.37)
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+    covers:
+      - pause of an ordinary workload whose init is PID 1 returns an explicit 501 through the CLI and raw API
+      - the 501 names the PID-1/SIGSTOP limitation and does not create a partial freeze
+      - inspect stays Status=running with Running=true and Paused=false
+      - docker ps stays State=running with an Up summary, status=paused is empty and status=running matches
+      - the workload keeps logging and docker exec still works after the rollback
+      - a second pause keeps returning 501 instead of a stale already-paused conflict
+      - unpause of the never-paused container returns 409
+    cleanup:
+      - removes only the scenario container and local temporary directory
+    note: >-
+      Docker freeze semantics require a cgroup freezer or an injected workload
+      supervisor. In a plain Kubernetes container the workload is the PID
+      namespace init, and Linux ignores SIGSTOP sent to that init from inside
+      the same PID namespace. dink therefore resumes any process it already
+      stopped and returns 501 rather than declaring a pause while the init
+      keeps running. This scenario asserts that limitation and the rollback.
+      The paused inspect/list shape (Status=paused, State=paused/Status=Paused,
+      filters) and the exec 409 rejection for a runtime that can freeze the
+      init are covered by unit tests; a live positive pause remains blocked on
+      a freezer or supervisor runtime.
+
   - name: alias-isolation
     entrypoint: e2e/alias-isolation.sh
     timeout_seconds: 900

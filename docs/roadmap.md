@@ -57,13 +57,17 @@ re-run against this exact commit.
 
 The following Docker Engine API families remain incomplete or unsupported:
 
-- Container diff and in-place update. `pause`/`unpause` signals
-  `SIGSTOP`/`SIGCONT` to the running workload's visible processes (a
-  request-time snapshot, not a cgroup freeze) and is implemented. Streaming
-  stats is implemented through the optional configured Kubernetes metrics source
-  and live-verified; `POST /commit` is implemented for running containers with
-  the registry image handoff, but cannot commit a stopped container because no
-  filesystem is retained.
+- Container diff and in-place update. `pause`/`unpause` remain partial: dink
+  signals and verifies the visible processes, but a plain Kubernetes container
+  runs its workload as PID 1 and an in-namespace `SIGSTOP` cannot stop the
+  namespace init. dink resumes anything it already stopped and returns 501
+  instead of reporting a partial freeze. Genuine Docker pause semantics need a
+  cgroup freezer or an injected workload supervisor; the paused inspect/list
+  shape and exec 409 rejection are unit-tested for that future runtime.
+  Streaming stats is implemented through the optional configured Kubernetes
+  metrics source and live-verified; `POST /commit` is implemented for running
+  containers with the registry image handoff, but cannot commit a stopped
+  container because no filesystem is retained.
 - Container archive/copy and `GET /containers/{id}/export` support running
   containers only and require `tar` in the container image. Export streams a
   `tar -C / -cf - .` archive from the owned Pod and returns an explicit 500 if

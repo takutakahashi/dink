@@ -655,8 +655,12 @@ func (e *Engine) createExec(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if _, err := e.runningPod(r.Context(), c); err != nil {
+	pod, err := e.runningPod(r.Context(), c)
+	if err != nil {
 		return err
+	}
+	if e.stateFor(r.Context(), c, pod).Paused {
+		return pausedExecConflict(c)
 	}
 	var request struct {
 		AttachStdin  bool     `json:"AttachStdin"`
@@ -729,6 +733,9 @@ func (e *Engine) startExec(w http.ResponseWriter, r *http.Request) error {
 	pod, err := e.runningPod(r.Context(), c)
 	if err != nil {
 		return err
+	}
+	if e.stateFor(r.Context(), c, pod).Paused {
+		return pausedExecConflict(c)
 	}
 	var request struct {
 		Detach bool `json:"Detach"`
