@@ -1531,14 +1531,19 @@ func (e *Engine) waitContainer(w http.ResponseWriter, r *http.Request) error {
 	err = poll(r.Context(), func() (bool, error) {
 		_, current, err := e.findContainer(r.Context(), c.ID)
 		if statusOf(err) == 404 {
-			retained, ok := e.retainedExit(c.ID, c.StartGeneration)
-			if !ok && condition == "removed" {
-				// Docker's removed condition reports the terminal result of
-				// the accepted container after it is removed, even when that
-				// result belongs to a later start generation (the CLI run --rm
-				// flow registers while Created, then auto-remove stores the
-				// result for generation one).
+			// Docker's removed condition reports the container's terminal
+			// result at removal time. Removal can be retried across a restart
+			// in rare failure paths, so more than one retained generation may
+			// exist for the same ID; prefer the latest rather than a stale
+			// baseline tombstone. Every other condition matches the exact
+			// accepted start generation so a restarted container cannot satisfy
+			// an older wait.
+			var retained int32
+			var ok bool
+			if condition == "removed" {
 				retained, ok = e.retainedExitForID(c.ID)
+			} else {
+				retained, ok = e.retainedExit(c.ID, c.StartGeneration)
 			}
 			if ok {
 				code = retained

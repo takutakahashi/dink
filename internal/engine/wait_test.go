@@ -241,6 +241,52 @@ func TestRemovedWaitRegisteredOnCreatedGetsLaterGenerationExit(t *testing.T) {
 	}
 }
 
+func TestRemovedWaitPrefersLatestRetainedGeneration(t *testing.T) {
+	engine, _, _ := newTestEngine(t, nil)
+	c := ContainerRecord{
+		ID: "removed-latest-id", Name: "wait-removed-latest", Created: time.Now().UTC(),
+		Config: ContainerConfig{Image: "busybox:1.37"}, AutoRemove: true, StartGeneration: 1,
+	}
+	record, err := engine.store(context.Background(), "container", c.Name, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.routes()
+	server := httptest.NewServer(engine)
+	defer server.Close()
+
+	response, err := http.Post(server.URL+"/containers/wait-removed-latest/wait?condition=removed", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body := make(chan string, 1)
+	go func() {
+		content, _ := io.ReadAll(response.Body)
+		body <- string(content)
+	}()
+	select {
+	case content := <-body:
+		t.Fatalf("removed wait returned before removal: %q", content)
+	case <-time.After(200 * time.Millisecond):
+	}
+	// Two retained generations for one ID: a stale baseline tombstone and the
+	// latest terminal result. The removed condition must report the latest.
+	engine.rememberExit(c.ID, 1, 11)
+	engine.rememberExit(c.ID, 2, 22)
+	if err := engine.removeRecord(context.Background(), record); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case content := <-body:
+		if !strings.Contains(content, `"StatusCode":22`) {
+			t.Fatalf("removed wait returned %q, want latest StatusCode 22", content)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("removed wait did not complete after removal")
+	}
+}
+
 func TestWaitOnAlreadyRemovedContainerStillReturnsNotFound(t *testing.T) {
 	engine, client, _ := newTestEngine(t, nil)
 	c := ContainerRecord{
