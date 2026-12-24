@@ -219,7 +219,11 @@ no filesystem snapshot. The running-only copy path enforces
 `copyUIDGID` by resolving the container's effective user (container config or
 image default) and rewriting extracted tar ownership. Preflight and
 ownership lookup run through `/bin/sh`; images without it fail explicitly
-with 501. These flag paths are unit-tested, pending a live k3s copy scenario.
+with 501. A live k3s API probe verified `noOverwriteDirNonDir` rejects a
+file-over-directory copy with HTTP 400 while preserving the directory, and
+verified `copyUIDGID` for an explicit root workload user (`0:0`) by converting
+tar ownership `1234:2345` to `0:0` with identical content. Non-root and
+name-based ownership resolution remain unit-tested only.
 
 `docker commit` is implemented for running containers and requires the
 configured registry handoff. Its rootfs archive uses the same mount and

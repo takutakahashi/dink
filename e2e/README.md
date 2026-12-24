@@ -231,8 +231,10 @@ bounded by `--container-archive-max-bytes`, and the decoded tar is validated
 before execution; absolute paths, traversal, symlinks, hardlinks, devices, and
 FIFOs are rejected. The scenario additionally sends a gzip-compressed archive
 through the raw v1.53 PUT route and verifies the extracted content.
-`noOverwriteDirNonDir` and `copyUIDGID` are implemented and unit-tested, but
-this live scenario does not yet cover them. Copying from a stopped container is an explicit
+`noOverwriteDirNonDir` and `copyUIDGID` are implemented and unit-tested; a
+separate live API probe covered the file-over-directory rejection and an
+explicit-root `copyUIDGID` conversion, while this scenario and non-root or
+name-based ownership resolution remain pending. Copying from a stopped container is an explicit
 known gap because dink's stop deletes the Pod and retains no filesystem; the
 script verifies that this path fails explicitly. Basic running-container copy
 is live-verified; the directory-contents fix is checked in but not yet

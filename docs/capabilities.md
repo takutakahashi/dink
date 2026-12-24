@@ -607,8 +607,11 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   an in-container pre-extraction type check, and `copyUIDGID` resolves the
   container's effective user (config or image default) and rewrites tar
   ownership. Preflight and ownership lookup run through `/bin/sh`; images
-  without it fail explicitly with 501. These flag paths are unit-tested,
-  pending live k3s verification.
+  without it fail explicitly with 501. A live k3s API probe verified the
+  file-over-directory rejection and preservation of the existing directory,
+  plus `copyUIDGID` for explicit root (`0:0`) converting archive ownership
+  `1234:2345` to `0:0`. Non-root and name-based ownership resolution remain
+  unit-tested only.
 - Kubernetes attach/log streams do not preserve stdout/stderr separation when
   the attach-before-start path falls back to logs; combined output is emitted
   on the stdout stream. TTY streams are raw and non-TTY exec streams are

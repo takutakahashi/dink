@@ -87,9 +87,10 @@ scenarios:
       mount recorded for the container (named volume in this scenario) using
       per-mount tar --exclude members; the underlying image directory hidden by
       a mount is documented as unavailable. Copy/export from a stopped
-      container remains an explicit gap. The `noOverwriteDirNonDir` and
-      `copyUIDGID` implementations are unit-tested; live E2E coverage for those
-      flags remains pending.
+      container remains an explicit gap. A separate live API probe verified the
+      `noOverwriteDirNonDir` file-over-directory rejection and explicit-root
+      `copyUIDGID`; this scenario and non-root or name-based ownership
+      resolution remain pending.
 
   - name: alias-isolation
     entrypoint: e2e/alias-isolation.sh
