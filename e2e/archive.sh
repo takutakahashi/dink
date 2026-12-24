@@ -43,16 +43,21 @@ put_container_archive() {
 
 engine_request() {
   local method="$1" path="$2" out="$3" headers="$4"
+  local -a request=(--silent --show-error --max-time 120 -D "$headers" -o "$out")
+  if [[ "$method" == HEAD ]]; then
+    # curl -X HEAD still waits for a response body; --head ends after the
+    # headers, which is what the Engine API returns for archive HEAD.
+    request+=(--head)
+  else
+    request+=(-X "$method")
+  fi
   case "$DOCKER_HOST" in
     unix://*)
-      curl --silent --show-error \
-        --unix-socket "${DOCKER_HOST#unix://}" \
-        -X "$method" -D "$headers" -o "$out" \
+      curl "${request[@]}" --unix-socket "${DOCKER_HOST#unix://}" \
         "http://localhost/v1.53$path"
       ;;
     tcp://*)
-      curl --silent --show-error \
-        -X "$method" -D "$headers" -o "$out" \
+      curl "${request[@]}" \
         "http://${DOCKER_HOST#tcp://}/v1.53$path"
       ;;
     *)
@@ -167,6 +172,8 @@ printf '%s' "$RAW_STAT" | grep -q '"mode":416' || fail "raw archive HEAD PathSta
 
 engine_request GET "$RAW_PATH" "$TMP/raw-get.tar" "$TMP/raw-get.headers"
 [[ "$(http_status "$TMP/raw-get.headers")" == 200 ]] || fail "raw archive GET returned $(http_status "$TMP/raw-get.headers"), want 200"
+[[ "$(header_value "$TMP/raw-get.headers" 'X-Docker-Container-Path-Stat')" == "$RAW_STAT_B64" ]] || \
+  fail "raw archive GET did not repeat the Docker PathStat header"
 [[ "$(header_value "$TMP/raw-get.headers" 'Content-Type')" == application/x-tar ]] || fail "raw archive GET Content-Type was $(header_value "$TMP/raw-get.headers" 'Content-Type'), want application/x-tar"
 tar -xOf "$TMP/raw-get.tar" 'uploaded file with spaces.txt' >"$TMP/raw extracted.txt" || fail "raw archive GET did not contain the requested member"
 cmp -s "$UPLOAD" "$TMP/raw extracted.txt" || fail "raw archive GET member content differs from the uploaded file"
