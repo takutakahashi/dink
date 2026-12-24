@@ -28,14 +28,16 @@ trap cleanup EXIT
 
 # own runs `docker ps` and prints only this fixture's container names.
 own() {
-  docker ps "$@" --format '{{.Names}}' | grep "^$PREFIX" || true
+  local names
+  names="$(docker ps "$@" --format '{{.Names}}')" || return
+  grep "^$PREFIX" <<<"$names" || [[ $? == 1 ]]
 }
 
 assert_names() {
   local label="$1" want="$2"
   shift 2
   local got
-  got="$(own "$@" | paste -sd' ' -)"
+  got="$(own "$@" | paste -sd' ' -)" || fail "$label: docker ps failed"
   [[ "$got" == "$want" ]] || fail "$label names = '$got', want '$want'"
   pass "$label"
 }
@@ -46,7 +48,9 @@ pass "image pull ($IMAGE)"
 docker create --name "$FIRST" "$IMAGE" true >/dev/null
 docker create --name "$SECOND" "$IMAGE" true >/dev/null
 docker create --name "$THIRD" "$IMAGE" true >/dev/null
-docker run --name "$EXITED" "$IMAGE" sh -c 'exit 23' >/dev/null
+exit_code=0
+docker run --name "$EXITED" "$IMAGE" sh -c 'exit 23' >/dev/null || exit_code=$?
+[[ "$exit_code" == 23 ]] || fail "test container returned $exit_code, want 23"
 pass "created three containers and one exited container"
 
 assert_names "newest-first listing" "$EXITED $THIRD $SECOND $FIRST" -a
