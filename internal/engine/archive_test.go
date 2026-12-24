@@ -3,6 +3,7 @@ package engine
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,9 +11,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/ulikunitz/xz"
 	core "k8s.io/api/core/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -107,6 +110,45 @@ func archiveTestBytes(t *testing.T, header tar.Header, content string) []byte {
 		t.Fatal(err)
 	}
 	return archive.Bytes()
+}
+
+func gzipArchiveBytes(t *testing.T, archive []byte) []byte {
+	t.Helper()
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if _, err := writer.Write(archive); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return compressed.Bytes()
+}
+
+func xzArchiveBytes(t *testing.T, archive []byte) []byte {
+	t.Helper()
+	var compressed bytes.Buffer
+	writer, err := xz.NewWriter(&compressed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write(archive); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return compressed.Bytes()
+}
+
+func bzip2ArchiveFixture(t *testing.T) []byte {
+	t.Helper()
+	const encoded = "QlpoNjFBWSZTWbUgrqgAADnbkMoQQAF3hBAAfyLeUAQAIAggAGoSQFVUH/lU/1Uf6qf+qof5VD/1VB/sGqeKVT/yaKoP9VP9+qVT/aqmf5VP9o1VLy0aRdAic07DKBDI9eefK46HlhXDgsQUAO8mv34U9ms+uKKuxGos5eEGGfNXHwpzqGln7vWEti7kinChIWpBXVA="
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return decoded
 }
 
 func decodeArchiveStat(t *testing.T, response *httptest.ResponseRecorder) archivePathStat {
@@ -265,6 +307,99 @@ func TestContainerArchiveUploadValidatesThenExtractsThroughOwnedPod(t *testing.T
 	wantCommand := []string{"tar", "-C", "/work dir", "-xf", "-"}
 	if !equalStrings(seen.Command, wantCommand) {
 		t.Fatalf("archive command = %#v, want %#v", seen.Command, wantCommand)
+	}
+}
+
+func TestContainerArchiveUploadAcceptsCompressedTarStreams(t *testing.T) {
+	archive := archiveTestBytes(t, tar.Header{Name: "compressed.txt", Mode: 0o640, Size: int64(len("compressed payload"))}, "compressed payload")
+	tests := []struct {
+		name          string
+		body          []byte
+		wantMember    string
+		wantContents  string
+		exactPlainTar bool
+	}{
+		{name: "gzip", body: gzipArchiveBytes(t, archive), wantMember: "compressed.txt", wantContents: "compressed payload", exactPlainTar: true},
+		{name: "bzip2", body: bzip2ArchiveFixture(t), wantMember: "compressed.txt", wantContents: "bzip2 tar proof\n"},
+		{name: "xz", body: xzArchiveBytes(t, archive), wantMember: "compressed.txt", wantContents: "compressed payload", exactPlainTar: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			engine, _, _ := newTestEngine(t, nil)
+			container := engine.testContainer(t, "container-archive-"+test.name, "archive-"+test.name, nil, "")
+			addArchiveTestPod(t, engine, container)
+			runtime := &archiveTestRuntime{}
+			engine.runtime = runtime
+			engine.routes()
+
+			request := httptest.NewRequest(http.MethodPut, "/containers/archive-"+test.name+"/archive?path=%2Fwork", bytes.NewReader(test.body))
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("PUT %s archive status = %d, body = %s", test.name, response.Code, response.Body.String())
+			}
+			if len(runtime.requests) != 1 || len(runtime.inputs) != 1 {
+				t.Fatalf("runtime calls = %d, stdin captures = %d", len(runtime.requests), len(runtime.inputs))
+			}
+			if test.exactPlainTar && !bytes.Equal(runtime.inputs[0], archive) {
+				t.Fatalf("runtime did not receive the decompressed validated tar stream for %s", test.name)
+			}
+			if got := string(readTarMember(t, runtime.inputs[0], test.wantMember)); got != test.wantContents {
+				t.Fatalf("decoded %s member contents = %q, want %q", test.name, got, test.wantContents)
+			}
+		})
+	}
+}
+
+func TestContainerArchiveUploadRejectsCompressedArchiveOverDecodedLimit(t *testing.T) {
+	engine, _, _ := newTestEngine(t, func(cfg *Config) { cfg.ArchiveMaxBytes = 1024 })
+	container := engine.testContainer(t, "container-archive-decoded-limit", "archive-decoded-limit", nil, "")
+	addArchiveTestPod(t, engine, container)
+	runtime := &archiveTestRuntime{}
+	engine.runtime = runtime
+	engine.routes()
+
+	payload := strings.Repeat("A", 4096)
+	archive := archiveTestBytes(t, tar.Header{Name: "large.txt", Mode: 0o600, Size: int64(len(payload))}, payload)
+	compressed := gzipArchiveBytes(t, archive)
+	if len(compressed) >= 1024 {
+		t.Fatalf("compressed fixture is %d bytes, expected it to remain below the 1024-byte wire limit", len(compressed))
+	}
+	request := httptest.NewRequest(http.MethodPut, "/containers/archive-decoded-limit/archive?path=%2Fwork", bytes.NewReader(compressed))
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	if response.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized decoded archive status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if len(runtime.requests) != 0 {
+		t.Fatalf("runtime was invoked for an archive that exceeded the decoded byte limit: %+v", runtime.requests)
+	}
+}
+
+func TestContainerArchiveRejectsUnsafeCompressedMembersBeforeExec(t *testing.T) {
+	archive := archiveTestBytes(t, tar.Header{Name: "../escape", Mode: 0o600, Size: 1}, "x")
+	for name, body := range map[string][]byte{
+		"gzip": gzipArchiveBytes(t, archive),
+		"xz":   xzArchiveBytes(t, archive),
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine, _, _ := newTestEngine(t, nil)
+			container := engine.testContainer(t, "container-archive-compressed-reject-"+name, "archive-compressed-reject-"+name, nil, "")
+			addArchiveTestPod(t, engine, container)
+			runtime := &archiveTestRuntime{}
+			engine.runtime = runtime
+			engine.routes()
+
+			request := httptest.NewRequest(http.MethodPut, "/containers/archive-compressed-reject-"+name+"/archive?path=%2Fwork", bytes.NewReader(body))
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, request)
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("unsafe compressed archive status = %d, body = %s", response.Code, response.Body.String())
+			}
+			if len(runtime.requests) != 0 {
+				t.Fatalf("runtime was invoked for an unsafe compressed archive: %+v", runtime.requests)
+			}
+		})
 	}
 }
 

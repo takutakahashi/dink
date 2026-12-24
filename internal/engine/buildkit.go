@@ -22,7 +22,9 @@ import (
 	exptypes "github.com/moby/buildkit/exporter/containerimage/exptypes"
 	gwapi "github.com/moby/buildkit/frontend/gateway/pb"
 	"github.com/moby/buildkit/session"
+	sessionauth "github.com/moby/buildkit/session/auth"
 	"github.com/moby/buildkit/session/grpchijack"
+	"golang.org/x/crypto/nacl/sign"
 	"golang.org/x/net/http2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -74,6 +76,11 @@ type BuildKitOptions struct {
 	// builder-visible registry and returns the immutable manifest/index digest
 	// stored there. The Docker image ID remains the separate config digest.
 	VerifyBuiltTag func(ctx context.Context, tag string) (manifestDigest string, err error)
+	// PushAuth is operator-provided static registry authentication for the
+	// configured build repository. It is used only as a /session Auth fallback
+	// when Buildx supplies no credentials for that exact registry host. Client
+	// credentials always take precedence and are never replaced on success.
+	PushAuth *RegistryAuth
 }
 
 // BuildKitProxy exposes an operator-configured BuildKit control endpoint to
@@ -100,6 +107,7 @@ type BuildKitProxy struct {
 	backendVerified   func(ctx context.Context) bool
 	backendCheck      func(ctx context.Context) error
 	verifyBuiltTag    func(ctx context.Context, tag string) (string, error)
+	pushAuth          *buildKitPushAuth
 
 	// sessions is the single owner for legacy Docker API /session upgrades.
 	// BuildKit's Manager validates and owns the hijacked connection; dink
@@ -117,7 +125,8 @@ func NewBuildKitProxy(ctx context.Context, opts BuildKitOptions) (*BuildKitProxy
 	if strings.TrimSpace(opts.BuildRepository) == "" || strings.TrimSpace(opts.RuntimeRepository) == "" {
 		return nil, errors.New("BuildKit build and runtime repositories are required")
 	}
-	if _, err := parseRepositoryBase(opts.BuildRepository); err != nil {
+	buildRepository, err := parseRepositoryBase(opts.BuildRepository)
+	if err != nil {
 		return nil, err
 	}
 	if _, err := parseRepositoryBase(opts.RuntimeRepository); err != nil {
@@ -189,6 +198,11 @@ func NewBuildKitProxy(ctx context.Context, opts BuildKitOptions) (*BuildKitProxy
 		_ = connection.Close()
 		return nil, fmt.Errorf("create BuildKit session manager: %w", err)
 	}
+	pushAuth, err := newBuildKitPushAuth(buildRepository.RegistryStr(), opts.PushAuth)
+	if err != nil {
+		_ = connection.Close()
+		return nil, err
+	}
 	return &BuildKitProxy{
 		ctx: ctx, address: address, useTLS: useTLS, tlsConfig: config,
 		control: controlapi.NewControlClient(connection), gateway: gwapi.NewLLBBridgeClient(connection),
@@ -196,6 +210,7 @@ func NewBuildKitProxy(ctx context.Context, opts BuildKitOptions) (*BuildKitProxy
 		buildRepository: strings.TrimSuffix(opts.BuildRepository, "/"), runtimeRepository: strings.TrimSuffix(opts.RuntimeRepository, "/"),
 		onBuild: opts.OnBuild, fetchConfig: opts.FetchConfig, resolveLocalImage: opts.ResolveLocalImage,
 		backendVerified: opts.BackendVerified, backendCheck: opts.BackendCheck, verifyBuiltTag: opts.VerifyBuiltTag,
+		pushAuth: pushAuth,
 		sessions: sessions, sessionIDs: map[string]struct{}{},
 	}, nil
 }
@@ -419,6 +434,9 @@ func (p *BuildKitProxy) serveSessionRelay(ctx context.Context, conn net.Conn, id
 			return p.forwardSession(stream, id)
 		}),
 	)
+	if p.pushAuth != nil {
+		sessionauth.RegisterAuthServer(server, &buildkitSessionAuthServer{proxy: p, id: id})
+	}
 	done := make(chan struct{})
 	go func() {
 		select {
@@ -458,6 +476,219 @@ func (p *BuildKitProxy) forwardSession(server grpc.ServerStream, id string) erro
 		return err
 	}
 	return bridgeRawStream(server, upstream)
+}
+
+// buildKitPushAuth is an in-memory fallback for the one registry the managed
+// builder is allowed to push to. Buildx credentials are consulted first; this
+// value is used only when the client returns no credentials for the same
+// authority. The original registry Secret is not retained.
+type buildKitPushAuth struct {
+	host          string
+	username      string
+	password      string
+	identityToken string
+	registryToken string
+	tokenPublic   [32]byte
+	tokenPrivate  [64]byte
+}
+
+func newBuildKitPushAuth(host string, auth *RegistryAuth) (*buildKitPushAuth, error) {
+	if auth == nil {
+		return nil, nil
+	}
+	host = normalizeRegistryAuthHost(host)
+	if host == "" {
+		return nil, errors.New("BuildKit push authentication requires a registry host")
+	}
+	if auth.ServerAddress != "" && normalizeRegistryAuthHost(auth.ServerAddress) != host {
+		return nil, fmt.Errorf("BuildKit push authentication is for %s, not the configured builder registry %s", normalizeRegistryAuthHost(auth.ServerAddress), host)
+	}
+	if auth.Username == "" && auth.Password == "" && auth.IdentityToken == "" && auth.RegistryToken == "" {
+		return nil, errors.New("BuildKit push authentication has no usable credentials")
+	}
+	if auth.Username == "" && auth.IdentityToken == "" && auth.RegistryToken == "" {
+		return nil, errors.New("BuildKit push authentication requires a username, identity token, or registry token")
+	}
+	fallback := &buildKitPushAuth{
+		host: host, username: auth.Username, password: auth.Password,
+		identityToken: auth.IdentityToken, registryToken: auth.RegistryToken,
+	}
+	if fallback.registryToken != "" {
+		publicKey, privateKey, err := sign.GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, fmt.Errorf("create BuildKit registry token authority: %w", err)
+		}
+		fallback.tokenPublic = *publicKey
+		fallback.tokenPrivate = *privateKey
+	}
+	return fallback, nil
+}
+
+func (a *buildKitPushAuth) matches(host string) bool {
+	return a != nil && normalizeRegistryAuthHost(host) == a.host
+}
+
+func (a *buildKitPushAuth) credentials() *sessionauth.CredentialsResponse {
+	if a == nil {
+		return &sessionauth.CredentialsResponse{}
+	}
+	if a.identityToken != "" {
+		return &sessionauth.CredentialsResponse{Secret: a.identityToken}
+	}
+	return &sessionauth.CredentialsResponse{Username: a.username, Secret: a.password}
+}
+
+// buildkitSessionAuthServer supplies session.Auth for the managed builder's
+// push registry. Every request is first sent to the Buildx session that
+// registered the /session upgrade, preserving client credentials and errors.
+// The operator fallback is consulted only when that client reports no usable
+// credentials for this exact host.
+type buildkitSessionAuthServer struct {
+	sessionauth.UnimplementedAuthServer
+	proxy *BuildKitProxy
+	id    string
+
+	authorityMu       sync.Mutex
+	fallbackAuthority map[string]bool
+}
+
+func (s *buildkitSessionAuthServer) client(ctx context.Context) (sessionauth.AuthClient, error) {
+	if s.proxy == nil || s.proxy.sessions == nil {
+		return nil, status.Error(codes.Unavailable, "BuildKit session manager is not configured")
+	}
+	caller, err := s.proxy.sessions.Get(ctx, s.id, false)
+	if err != nil || caller == nil {
+		return nil, status.Error(codes.Unavailable, "no registered BuildKit session is available")
+	}
+	return sessionauth.NewAuthClient(caller.Conn()), nil
+}
+
+func (s *buildkitSessionAuthServer) Credentials(ctx context.Context, req *sessionauth.CredentialsRequest) (*sessionauth.CredentialsResponse, error) {
+	client, err := s.client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.proxy.sessionCredentials(ctx, client, req)
+}
+
+func (s *buildkitSessionAuthServer) GetTokenAuthority(ctx context.Context, req *sessionauth.GetTokenAuthorityRequest) (*sessionauth.GetTokenAuthorityResponse, error) {
+	client, err := s.client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	response, fallback, err := s.proxy.sessionTokenAuthority(ctx, client, req)
+	if err == nil {
+		s.authorityMu.Lock()
+		if fallback {
+			if s.fallbackAuthority == nil {
+				s.fallbackAuthority = map[string]bool{}
+			}
+			s.fallbackAuthority[normalizeRegistryAuthHost(req.Host)] = true
+		} else {
+			delete(s.fallbackAuthority, normalizeRegistryAuthHost(req.Host))
+		}
+		s.authorityMu.Unlock()
+	}
+	return response, err
+}
+
+func (s *buildkitSessionAuthServer) FetchToken(ctx context.Context, req *sessionauth.FetchTokenRequest) (*sessionauth.FetchTokenResponse, error) {
+	client, err := s.client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.proxy.sessionFetchToken(ctx, client, req, s.usesFallbackAuthority(req.Host))
+}
+
+func (s *buildkitSessionAuthServer) VerifyTokenAuthority(ctx context.Context, req *sessionauth.VerifyTokenAuthorityRequest) (*sessionauth.VerifyTokenAuthorityResponse, error) {
+	client, err := s.client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.proxy.sessionVerifyTokenAuthority(ctx, client, req, s.usesFallbackAuthority(req.Host))
+}
+
+func (s *buildkitSessionAuthServer) usesFallbackAuthority(host string) bool {
+	s.authorityMu.Lock()
+	defer s.authorityMu.Unlock()
+	return s.fallbackAuthority[normalizeRegistryAuthHost(host)]
+}
+
+func (p *BuildKitProxy) sessionCredentials(ctx context.Context, client sessionauth.AuthClient, req *sessionauth.CredentialsRequest) (*sessionauth.CredentialsResponse, error) {
+	response, err := client.Credentials(ctx, req)
+	if p.pushAuth == nil || !p.pushAuth.matches(req.Host) {
+		return response, err
+	}
+	if err != nil && status.Code(err) != codes.Unimplemented {
+		return nil, err
+	}
+	if err == nil && response != nil && (response.Username != "" || response.Secret != "") {
+		return response, nil
+	}
+	if fallback := p.pushAuth.credentials(); fallback.Username != "" || fallback.Secret != "" {
+		return fallback, nil
+	}
+	return &sessionauth.CredentialsResponse{}, nil
+}
+
+// clientCredentials asks the Buildx session exactly once for its credentials
+// before any operator fallback is considered. An Unimplemented response is an
+// intentional "no auth provider" signal, not an authentication failure.
+func (p *BuildKitProxy) clientCredentials(ctx context.Context, client sessionauth.AuthClient, host string) (*sessionauth.CredentialsResponse, bool, error) {
+	response, err := client.Credentials(ctx, &sessionauth.CredentialsRequest{Host: host})
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if response == nil || (response.Username == "" && response.Secret == "") {
+		return response, false, nil
+	}
+	return response, true, nil
+}
+
+func (p *BuildKitProxy) sessionTokenAuthority(ctx context.Context, client sessionauth.AuthClient, req *sessionauth.GetTokenAuthorityRequest) (*sessionauth.GetTokenAuthorityResponse, bool, error) {
+	if p.pushAuth == nil || !p.pushAuth.matches(req.Host) {
+		response, err := client.GetTokenAuthority(ctx, req)
+		return response, false, err
+	}
+	_, hasCredentials, err := p.clientCredentials(ctx, client, req.Host)
+	if err != nil {
+		return nil, false, err
+	}
+	if hasCredentials {
+		response, err := client.GetTokenAuthority(ctx, req)
+		return response, false, err
+	}
+	if p.pushAuth.registryToken != "" {
+		return &sessionauth.GetTokenAuthorityResponse{PublicKey: append([]byte(nil), p.pushAuth.tokenPublic[:]...)}, true, nil
+	}
+	// BuildKit treats Unimplemented as an absent token authority and falls back
+	// to Credentials, which is where the operator's basic/identity credentials
+	// are supplied. This keeps the token exchange inside the builder, where the
+	// builder-visible registry realm is reachable.
+	return nil, false, status.Error(codes.Unimplemented, "operator registry credentials require the Credentials auth path")
+}
+
+func (p *BuildKitProxy) sessionFetchToken(ctx context.Context, client sessionauth.AuthClient, req *sessionauth.FetchTokenRequest, fallbackAuthority bool) (*sessionauth.FetchTokenResponse, error) {
+	if !fallbackAuthority || p.pushAuth == nil || !p.pushAuth.matches(req.Host) {
+		return client.FetchToken(ctx, req)
+	}
+	if p.pushAuth.registryToken != "" {
+		return &sessionauth.FetchTokenResponse{Token: p.pushAuth.registryToken, ExpiresIn: 60}, nil
+	}
+	return nil, status.Error(codes.Unimplemented, "client did not provide a token authority for the operator registry credentials")
+}
+
+func (p *BuildKitProxy) sessionVerifyTokenAuthority(ctx context.Context, client sessionauth.AuthClient, req *sessionauth.VerifyTokenAuthorityRequest, fallbackAuthority bool) (*sessionauth.VerifyTokenAuthorityResponse, error) {
+	if !fallbackAuthority || p.pushAuth == nil || !p.pushAuth.matches(req.Host) {
+		return client.VerifyTokenAuthority(ctx, req)
+	}
+	if p.pushAuth.registryToken != "" {
+		return &sessionauth.VerifyTokenAuthorityResponse{Signed: sign.Sign(nil, req.Payload, &p.pushAuth.tokenPrivate)}, nil
+	}
+	return nil, status.Error(codes.Unimplemented, "client did not provide a token authority for the operator registry credentials")
 }
 
 func writeBuildKitUpgrade(buffered *bufio.ReadWriter) error {

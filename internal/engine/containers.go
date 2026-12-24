@@ -22,6 +22,12 @@ import (
 
 const workloadContainer = "workload"
 
+// autoRemoveAttachDrain bounds how long --rm waits for an attach request that
+// was accepted before the workload exited. Docker clients need the log stream
+// to flush before the Pod is deleted, but an abandoned streaming connection
+// must not keep the Pod alive indefinitely.
+const autoRemoveAttachDrain = 10 * time.Second
+
 type imageRuntimeConfig struct {
 	Entrypoint []string          `json:"Entrypoint"`
 	Cmd        []string          `json:"Cmd"`
@@ -948,6 +954,17 @@ func (e *Engine) finishAutoRemove(ctx context.Context, pod *core.Pod, containerI
 		if current != nil && expected != "" && current.UID != expected {
 			return nil
 		}
+		if current != nil {
+			drainCtx, cancel := context.WithTimeout(ctx, autoRemoveAttachDrain)
+			drainErr := e.waitForAttachDrain(drainCtx, containerID)
+			cancel()
+			if drainErr != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				e.logf("auto-remove %s: attach did not finish before Pod deletion: %v", c.Name, drainErr)
+			}
+		}
 		// Retain the final exit status before the record disappears. A wait
 		// that is registered for next-exit can otherwise observe the record
 		// deletion (404) and report the zero value while the workload really
@@ -1394,6 +1411,7 @@ func (e *Engine) containerRoutes() {
 	e.handle("POST /containers/{id}/wait", false, e.waitContainer)
 	e.handle("GET /containers/{id}/logs", false, e.containerLogs)
 	e.handle("POST /containers/{id}/attach", false, e.containerAttach)
+	e.handle("GET /containers/{id}/attach/ws", false, e.containerAttachWebSocket)
 	e.handle("POST /containers/{id}/exec", true, e.createExec)
 	e.handle("GET /exec/{id}/json", false, e.inspectExec)
 	e.handle("POST /exec/{id}/start", false, e.startExec)

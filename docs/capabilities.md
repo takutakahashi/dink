@@ -61,6 +61,22 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
 - Scoped DNS: short service alias (`web`) and `web.dink.local` resolve to the
   workload Pod IP; an HTTP request through the alias returns volume-backed
   content.
+- Custom scoped DNS domains: dink started with `--dns-domain proof.dink.test`
+  and `--cluster-domain isolated.cluster.test`. Workload `resolv.conf` searched
+  only `proof.dink.test`; short and fully qualified aliases resolved to the
+  expected Pod IP, the configured cluster suffix returned NXDOMAIN, and direct
+  kube-dns egress remained denied. Unit tests cover the generated Corefile,
+  workload search list, and domain validation.
+- Container statistics: with a disposable Role and `--metrics-source=kubernetes`,
+  the supervisor live-verified a one-shot response with container identity and
+  nonzero memory, streamed CPU continuity, and `docker stats --no-stream`.
+  PodMetrics publication initially lagged several polls; the current daemon
+  waits up to 30s only for explicitly transient missing-metrics responses,
+  returns authorization/API-discovery failures immediately, and advertises
+  `Retry-After: 2` if the bounded wait times out. The bounded-wait addition
+  is unit-tested and live-verified on k3s: the checked-in scenario completed
+  with exit 0, retrying only the transient cold-start 503, and still returned
+  409 for a stopped container.
 - First-request service discovery: three freshly created Compose clients each
   resolved `web` and received the expected HTTP body on their first request
   with no retry loop. The checked-in Compose scenario starts three parallel
@@ -208,14 +224,25 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   live after landing.
 
 ## Implemented, unit-tested, not yet live-verified
-
 - `docker events` streaming (filtered event subscriptions, slow-consumer drop
   behavior).
 - Detached exec stdout/stderr frame capture (attached and non-interactive exec
   are live-verified).
 - `docker logs --follow`, `--since`, `--until`, `--tail`, `--timestamps`
-  (logs are multiplexed unless the container has a TTY).
-- Attach of an already-running container through Kubernetes SPDY attach.
+  (logs are multiplexed unless the container has a TTY). The Docker CLI sends
+  `--since`/`--until` as fractional Unix timestamps (`seconds.nanoseconds`) and
+  converts RFC3339 input into that form, so both encodings are accepted. Kubelet
+  can only select by whole seconds, so dink requests timestamps internally and
+  applies the exact nanosecond bounds to the stream (hiding the timestamps
+  unless `--timestamps` was requested). Unit-tested for RFC3339, fractional and
+  integer forms and for the live and retained filters; the live fractional
+  boundary is not yet live-verified.
+- Attach of an already-running container through Kubernetes SPDY attach, including
+  the Docker WebSocket variant (`GET /containers/{id}/attach/ws`). The
+  WebSocket endpoint uses the same attach lease, ownership checks, and
+  stdin/stdout bridge; its stream is raw binary messages rather than Docker
+  multiplexed frames. Unit-tested for handshake, log replay, stdin/stdout
+  bridging, and missing-container rejection.
 - Named-volume create/list/inspect/delete/prune and anonymous volumes, backed
   by PVCs.
 - Networks create/list/inspect/delete/connect/disconnect/prune, internal
@@ -332,8 +359,16 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
 - Push authentication from an explicitly configured static Docker config file,
   with no ambient Docker config or credential-helper execution. Non-loopback
   pushes require authentication; anonymous push is accepted only for loopback
-  test registries. A runtime pull Secret can be named for kubelet; dink never
-  reads its contents. Unit-tested only.
+  test registries. A runtime pull Secret can be named for kubelet; for loaded
+  images dink records only the Secret name and never reads its contents. For a
+  managed BuildKit handoff, dink reads the same operator Secret (or the
+  explicitly configured static auth file when no Secret is set) in memory to
+  verify the scoped build tag and fetch the image configuration through the
+  runtime-visible registry. It never mounts the Secret into the builder, stores
+  it in a ConfigMap or image record, or logs it. A build-only deployment may set
+  the runtime Secret or runtime auth file without `--registry-push`; the
+  general `/images/load` and `/images/import` backends remain disabled because
+  no push repository is configured. Unit-tested.
 - Stop/kill/restart with graceful period handling, `wait` conditions
   `not-running`, `next-exit`, and `removed`, and container prune.
 - `docker run --rm` auto-removal runs the same removal path as `DELETE`: it
@@ -391,6 +426,13 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
 - Two Compose projects with identical aliases on one daemon, alias reuse across
   projects, multi-network DNS peers, and removal/resync behavior (unit tests;
   live-verified by the supervisor).
+- Attach/auto-remove completion handoff: an accepted attach holds a lease and
+  `--rm` auto-remove waits for it (bounded to 10s) before deleting the backing
+  Pod, so the log stream can flush. Waiting attaches abort promptly when their
+  container record is removed, and live log streams are canceled when the
+  exact backing Pod UID disappears. An attach that races `docker start -a` or
+  `restart -a` against a stopped record keeps waiting for the replacement Pod
+  instead of failing. Unit-tested.
 
 ## Known limitations and missing behaviors
 
@@ -431,13 +473,20 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   closed without it, rejects extra capabilities, and never relaxes
   init/ephemeral containers. The managed positive path is live-verified on k3s
   with this option and the operator-scoped test seccomp/AppArmor profiles.
-- `--buildkit-push-secret` (an operator `dockerconfigjson` Secret mounted
-  read-only into the managed builder) is implemented but not live-verified.
-  BuildKit's exporter normally reads registry credentials from the active
-  session, so a mounted Secret alone may not authenticate a push; do not rely
-  on it until an authenticated-registry end-to-end run passes.
+- `--buildkit-push-secret` reads an operator-created `dockerconfigjson` Secret
+  in memory and uses it only as a `/session` auth fallback for the exact
+  builder-visible registry authority. Buildx client credentials are queried
+  first and take precedence; the client's own session credentials are
+  forwarded unmodified, and the operator credential only answers a missing
+  credential for that exact authority. It is never written back into the
+  session. Basic and identity-token auth use the `Credentials` path, and a
+  static registry token gets a scoped temporary signing authority generated in
+  memory. The Secret is never mounted into the builder Pod, copied into a
+  ConfigMap or record, logged, or placed in session metadata, and client tokens
+  are neither injected nor persisted. This path is implemented and unit-tested;
+  authenticated live coverage is tracked in `e2e/scenarios/catalog.yaml`.
 - Many official Docker Engine API families remain unimplemented and return
-  501 unless noted: streaming `stats`, `pause`/`unpause`, in-place
+  501 unless noted: `pause`/`unpause`, in-place
   `update`, `diff`/`changes`, `checkpoint`, registry `search`,
   Swarm mutations, plugin mutations, volume drivers, and the legacy
   `POST /build` route.
@@ -532,11 +581,12 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   shared member stop) dink captures a bounded, timestamped tail (up to 2000
   lines / 256 KiB) into the container record before deleting the Pod, and
   `docker logs --tail/--since/--until/--timestamps` is served from that tail
-  after the Pod is gone. The capture is best-effort and unit-tested but not yet
-  live-verified; lines emitted during termination after the capture runs, or a
-  Pod lost to eviction/OOM before any capture, are not recovered.
-- `pause`, `unpause`, in-place `update`, and streaming `stats` return 501.
-  Container stats are not emulated.
+  after the Pod is gone. The capture is best-effort; timestamped output and
+  `--tail` were live-verified after Pod deletion, and `--since`/`--until` are
+  filtered from the stored timestamps (fractional Unix bounds are unit-tested,
+  pending a live rerun). Lines emitted during termination after the capture
+  runs, or a Pod lost to eviction/OOM before any capture, are not recovered.
+- `pause`, `unpause`, and in-place `update` return 501.
 - `docker diff`, `docker checkpoint`, Swarm operations, plugin lifecycle
   operations, and volume drivers are not implemented.
   Listing/inspecting the (always empty) plugin set and inactive Swarm reads are
@@ -556,6 +606,10 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   multiplexed.
 - The attach-before-start log replay reads from the start of the container log.
   An attach to an already-running container uses Kubernetes attach.
+- The WebSocket attach endpoint carries raw binary WebSocket messages, not the
+  Docker multiplexed stream framing used by the hijacked attach endpoint. It is
+  intended for clients using Docker's `attach/ws` API; `docker attach` itself
+  uses the hijacked endpoint.
 - DNS for unknown names under the scoped private domain (`*.dink.local`) is not
   forwarded, but CoreDNS `hosts` has no SOA, so the response is SERVFAIL rather
   than NXDOMAIN for names not present in the zone. `cluster.local` is explicitly

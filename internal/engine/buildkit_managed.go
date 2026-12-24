@@ -44,6 +44,7 @@ type managedBuildKit struct {
 	scopeHash   string
 	endpoint    string
 	tunnel      *buildKitTunnel
+	pushAuth    *RegistryAuth
 }
 
 type managedBuildKitConfig struct {
@@ -85,6 +86,26 @@ func (e *Engine) ensureManagedBuildKit(ctx context.Context, cfg managedBuildKitC
 	if err != nil {
 		return nil, err
 	}
+	var pushAuth *RegistryAuth
+	if cfg.PushSecret != "" {
+		secret, err := e.client.CoreV1().Secrets(e.namespace).Get(ctx, cfg.PushSecret, meta.GetOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("read operator BuildKit push credentials Secret %q: %w", cfg.PushSecret, err)
+		}
+		if secret.Type != core.SecretTypeDockerConfigJson {
+			return nil, fmt.Errorf("operator BuildKit push credentials Secret %q must have type %s", cfg.PushSecret, core.SecretTypeDockerConfigJson)
+		}
+		if _, ok := secret.Data[core.DockerConfigJsonKey]; !ok {
+			return nil, fmt.Errorf("operator BuildKit push credentials Secret %q is missing key %s", cfg.PushSecret, core.DockerConfigJsonKey)
+		}
+		// The credentials are held only in memory for the scoped /session auth
+		// fallback. They are never written to records, ConfigMaps, logs, the
+		// builder Pod, or client-session state.
+		pushAuth, err = registryAuthFromDockerConfig(secret.Data[core.DockerConfigJsonKey], cfg.RegistryAuthority)
+		if err != nil {
+			return nil, fmt.Errorf("operator BuildKit push credentials Secret %q: %w", cfg.PushSecret, err)
+		}
+	}
 	configName := generatedName("buildkit-config", e.scope)
 	configMeta := e.metadata("buildkit", "config")
 	configMeta.Name = configName
@@ -103,20 +124,6 @@ func (e *Engine) ensureManagedBuildKit(ctx context.Context, cfg managedBuildKitC
 	}
 	if err != nil {
 		return nil, err
-	}
-	if cfg.PushSecret != "" {
-		secret, err := e.client.CoreV1().Secrets(e.namespace).Get(ctx, cfg.PushSecret, meta.GetOptions{})
-		if err != nil {
-			return nil, fmt.Errorf("read operator BuildKit push credentials Secret %q: %w", cfg.PushSecret, err)
-		}
-		if secret.Type != core.SecretTypeDockerConfigJson {
-			return nil, fmt.Errorf("operator BuildKit push credentials Secret %q must have type %s", cfg.PushSecret, core.SecretTypeDockerConfigJson)
-		}
-		if _, ok := secret.Data[core.DockerConfigJsonKey]; !ok {
-			return nil, fmt.Errorf("operator BuildKit push credentials Secret %q is missing key %s", cfg.PushSecret, core.DockerConfigJsonKey)
-		}
-		// dink only references the operator Secret. It never reads the
-		// credential bytes into its records, ConfigMaps, or session path.
 	}
 
 	podMeta := e.metadata("buildkit", "builder")
@@ -149,6 +156,7 @@ func (e *Engine) ensureManagedBuildKit(ctx context.Context, cfg managedBuildKitC
 	return &managedBuildKit{
 		client: e.client, namespace: e.namespace, podName: podName, podUID: pod.UID,
 		instanceUID: e.root.UID, rootName: e.root.Name, scopeHash: digest(e.scope)[:16], endpoint: tunnel.endpointAddr(), tunnel: tunnel,
+		pushAuth: pushAuth,
 	}, nil
 }
 
@@ -266,14 +274,6 @@ func (e *Engine) ensureManagedBuildKitPod(ctx context.Context, podMeta meta.Obje
 				},
 			}},
 		},
-	}
-	if cfg.PushSecret != "" {
-		pod.Spec.Volumes = append(pod.Spec.Volumes, core.Volume{Name: "push-auth", VolumeSource: core.VolumeSource{Secret: &core.SecretVolumeSource{
-			SecretName: cfg.PushSecret,
-			Items:      []core.KeyToPath{{Key: core.DockerConfigJsonKey, Path: "config.json"}},
-		}}})
-		pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts, core.VolumeMount{Name: "push-auth", MountPath: "/home/user/.docker", ReadOnly: true})
-		pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, core.EnvVar{Name: "DOCKER_CONFIG", Value: "/home/user/.docker"})
 	}
 	pods := e.client.CoreV1().Pods(e.namespace)
 	existing, err := pods.Get(ctx, podMeta.Name, meta.GetOptions{})

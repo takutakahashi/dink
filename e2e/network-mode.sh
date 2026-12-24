@@ -16,6 +16,8 @@ COMPOSE=(docker compose -p "$PROJECT" -f network-mode-compose.yaml)
 LATE_NAME="${PROJECT}-late"
 EXIT_OWNER_NAME="${PROJECT}-exit-owner"
 EXIT_PEER_NAME="${PROJECT}-exit-peer"
+STOP_OWNER_NAME="${PROJECT}-stop-owner"
+STOP_PEER_NAME="${PROJECT}-stop-peer"
 
 pass() { printf 'PASS  %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*" >&2; exit 1; }
@@ -24,6 +26,7 @@ cleanup() {
   status=$?
   docker rm -f "$LATE_NAME" >/dev/null 2>&1 || true
   docker rm -f "$EXIT_PEER_NAME" "$EXIT_OWNER_NAME" >/dev/null 2>&1 || true
+  docker rm -f "$STOP_PEER_NAME" "$STOP_OWNER_NAME" >/dev/null 2>&1 || true
   "${COMPOSE[@]}" down --remove-orphans >/dev/null 2>&1 || true
   exit "$status"
 }
@@ -123,6 +126,31 @@ docker rm -f "$EXIT_PEER_ID" >/dev/null
 [[ "$(docker inspect -f '{{.State.Running}}' "$EXIT_OWNER_ID")" == true ]] || fail "removing an exited peer stopped the owner"
 pass "removing a naturally exited peer leaves the owner running"
 
+
+# Stopping the owner deletes the shared Pod generation. Every member record
+# must report stopped, and a peer must not restart without that owner Pod.
+STOP_OWNER_ID="$(docker create --name "$STOP_OWNER_NAME" "$IMAGE" sleep 300)"
+STOP_PEER_ID="$(docker create --name "$STOP_PEER_NAME" --network "container:$STOP_OWNER_ID" "$IMAGE" sleep 300)"
+docker start "$STOP_OWNER_ID" >/dev/null
+wait_running "$STOP_OWNER_ID" || fail "owner-stop fixture owner did not start"
+docker start "$STOP_PEER_ID" >/dev/null
+wait_running "$STOP_PEER_ID" || fail "owner-stop fixture peer did not start"
+
+docker stop "$STOP_OWNER_ID" >/dev/null
+[[ "$(docker inspect -f '{{.State.Running}}' "$STOP_OWNER_ID")" == false ]] || fail "owner still reports running after stop"
+for _ in $(seq 1 30); do
+  [[ "$(docker inspect -f '{{.State.Running}}' "$STOP_PEER_ID" 2>/dev/null || true)" == false ]] && break
+  sleep 1
+done
+[[ "$(docker inspect -f '{{.State.Running}}' "$STOP_PEER_ID")" == false ]] || fail "stopping the owner left the peer running"
+
+set +e
+OUT="$(docker start "$STOP_PEER_ID" 2>&1)"
+STATUS=$?
+set -e
+[[ "$STATUS" -ne 0 ]] || fail "peer restarted without a live owner Pod"
+grep -q "has no live Kubernetes Pod" <<<"$OUT" || fail "unexpected peer-restart error: $OUT"
+pass "stopping the owner ends the group and rejects a peer restart without the owner Pod"
 docker rm -f "$SIDE_ID" >/dev/null
 [[ "$(docker inspect -f '{{.State.Running}}' "$WEB_ID")" == true ]] || fail "removing the peer stopped the owner"
 wait_owner_http || fail "owner stopped serving after peer removal"

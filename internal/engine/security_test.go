@@ -206,3 +206,29 @@ func TestStreamingRequiresPodUIDAndScope(t *testing.T) {
 		t.Fatal("streaming accepted a pod owned by another dink scope")
 	}
 }
+
+func TestPodSpecSearchesOnlyConfiguredDNSDomain(t *testing.T) {
+	engine, _, _ := newTestEngine(t, func(cfg *Config) {
+		cfg.DNSDomain = "proof.dink.test"
+		cfg.ClusterDomain = "isolated.cluster.test"
+	})
+	record := ContainerRecord{
+		ID: "cid-custom-dns-search", Name: "custom-dns-search", Created: time.Now().UTC(),
+		ImageRef: "docker.io/library/busybox:1.37", Command: []string{"true"},
+		Config:     ContainerConfig{Image: "busybox:1.37"},
+		DNSAddress: "10.53.0.10",
+	}
+	pod, err := engine.podSpec(context.Background(), record, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pod.Spec.DNSConfig == nil {
+		t.Fatal("pod has no DNS config")
+	}
+	if len(pod.Spec.DNSConfig.Searches) != 1 || pod.Spec.DNSConfig.Searches[0] != "proof.dink.test" {
+		t.Fatalf("pod DNS search list must contain only proof.dink.test, got %v", pod.Spec.DNSConfig.Searches)
+	}
+	if contains(pod.Spec.DNSConfig.Searches, "isolated.cluster.test") {
+		t.Fatalf("pod DNS search list leaked the configured cluster domain: %v", pod.Spec.DNSConfig.Searches)
+	}
+}

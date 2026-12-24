@@ -56,6 +56,26 @@ export DOCKER_HOST=unix:///tmp/dink.sock
 ./e2e/alias-isolation.sh
 ```
 
+## Container statistics
+
+Requires a daemon started with `--metrics-source=kubernetes` and a cluster
+that serves `metrics.k8s.io/v1beta1` PodMetrics (normally metrics-server). The
+daemon's namespaced Role needs `get` on `metrics.k8s.io` `pods`.
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+./e2e/stats.sh
+```
+
+The scenario starts one container, checks the raw Docker-shaped one-shot
+payload (container ID, `read`, CPU and memory fields, `online_cpus=1`, positive
+memory usage), reads two streamed samples to confirm `precpu_stats` continuity
+and a nondecreasing `total_usage`, runs `docker stats --no-stream`, then stops
+the container and requires a 409. PID, block-I/O, and network counters are
+expected to be zero because Kubernetes metrics do not provide them. The
+scenario is live-verified on k3s against a cluster that serves PodMetrics,
+including the bounded cold-start retry and the stopped-container 409.
+
 ## Two dink instances in one namespace
 
 Start a second daemon with the same kubeconfig/namespace and a different
@@ -157,7 +177,10 @@ the previous image ID stays inspectable. Start dink with `--buildkit-image`
 (managed rootless builder) plus `--buildkit-push` and `--buildkit-runtime` (or the
 `--registry-push`/`--registry-runtime` defaults). The builder must be able to
 push to `--buildkit-push`; kubelet must be able to pull the resulting digest from
-`--buildkit-runtime`. With the managed transport enabled, Buildx's `docker`
+`--buildkit-runtime`. A build-only deployment can name
+`--registry-runtime-secret` (or use `--registry-push-auth-file` for runtime
+verification) without `--registry-push`; the general `/images/load` backend
+stays disabled. With the managed transport enabled, Buildx's `docker`
 driver probes `POST /grpc` and selects it, so the ordinary Compose build runs
 through dink. If the transport gate is closed (endpoint-only or missing registry
 handoff), `/grpc` returns the required 501 and Buildx falls back client-side to

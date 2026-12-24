@@ -63,6 +63,7 @@ type Config struct {
 	RegistryAllowHTTP     bool
 	ImageLoadMaxBytes     int64
 	ArchiveMaxBytes       int64
+	MetricsSource         string
 
 	BuildKitEndpoint            string
 	BuildKitCAFile              string
@@ -88,6 +89,7 @@ type Dependencies struct {
 	Images     ImageBackend
 	DNS        NetworkDNS
 	Ports      PortForwarder
+	Metrics    MetricsSource
 	Logf       func(string, ...any)
 }
 
@@ -102,6 +104,7 @@ type Engine struct {
 	images    ImageBackend
 	dns       NetworkDNS
 	ports     PortForwarder
+	metrics   MetricsSource
 	logf      func(string, ...any)
 	mux       *http.ServeMux
 	mutate    sync.Mutex
@@ -114,16 +117,23 @@ type Engine struct {
 	buildRuntimeRepository string
 	buildRuntimeAuth       *RegistryAuth
 
-	streamMu    sync.Mutex
-	streams     map[string][]io.Closer
-	pubMu       sync.Mutex
-	publishers  map[string][]Publisher
-	eventMu     sync.Mutex
-	events      map[chan Event]struct{}
-	exitMu      sync.Mutex
-	exitHistory []exitRetention
-	resizeMu    sync.Mutex
-	resizes     map[string]*resizeQueue
+	streamMu         sync.Mutex
+	streams          map[string][]io.Closer
+	pubMu            sync.Mutex
+	publishers       map[string][]Publisher
+	eventMu          sync.Mutex
+	events           map[chan Event]struct{}
+	exitMu           sync.Mutex
+	exitHistory      []exitRetention
+	attachMu         sync.Mutex
+	attaches         map[string]int
+	attachDone       map[string]chan struct{}
+	statsMu          sync.Mutex
+	statsCursors     map[string]statsCursor
+	statsInterval    time.Duration
+	statsInitialWait time.Duration
+	resizeMu         sync.Mutex
+	resizes          map[string]*resizeQueue
 }
 
 func (e *Engine) instanceID() types.UID { return e.root.UID }
@@ -139,6 +149,55 @@ func digest(parts ...string) string {
 
 func generatedName(kind, identity string) string {
 	return "dink-" + kind + "-" + digest(identity)[:24]
+}
+
+// buildKitTransportConfigured reports whether dink will build a BuildKit
+// proxy. Only a managed builder is eligible for the HTTP transport gate; an
+// external endpoint keeps the shared registry flags valid for compatibility
+// but cannot serve /grpc or /session.
+func buildKitTransportConfigured(cfg Config) bool {
+	return cfg.BuildKitImage != "" || cfg.BuildKitEndpoint != ""
+}
+
+// resolvedBuildKitRegistryBases applies the documented precedence for the
+// builder-visible push repository and the kubelet-visible runtime repository:
+// explicit --buildkit-* flags win over the general registry backend defaults.
+func resolvedBuildKitRegistryBases(cfg Config) (pushBase, runtimeBase string) {
+	pushBase = cfg.BuildKitPush
+	if pushBase == "" {
+		pushBase = cfg.RegistryPush
+	}
+	runtimeBase = cfg.BuildKitRuntime
+	if runtimeBase == "" {
+		runtimeBase = cfg.RegistryRuntime
+	}
+	return pushBase, runtimeBase
+}
+
+// validateRegistryHandoffConfig separates the general /images/load registry
+// backend from the BuildKit image handoff. A runtime pull Secret (or static
+// auth file) may be used by a managed BuildKit-only deployment even when
+// --registry-push is absent; /images/load and /images/import remain disabled
+// because the general backend still has no push repository.
+func validateRegistryHandoffConfig(cfg Config) error {
+	_, buildRuntime := resolvedBuildKitRegistryBases(cfg)
+	buildConsumesRuntime := cfg.BuildKitImage != "" && buildRuntime != ""
+
+	if cfg.RegistryRuntime != "" && cfg.RegistryPush == "" && cfg.BuildKitImage == "" {
+		return errors.New("registry runtime repository requires registry push repository; use --buildkit-runtime for a BuildKit-only handoff")
+	}
+	if cfg.RegistryPushAuthFile != "" && cfg.RegistryPush == "" && !buildConsumesRuntime {
+		return errors.New("registry push authentication requires registry push repository or a managed BuildKit runtime repository")
+	}
+	if cfg.RegistryRuntimeSecret != "" {
+		if problems := validation.IsDNS1123Subdomain(cfg.RegistryRuntimeSecret); len(problems) != 0 {
+			return fmt.Errorf("invalid registry runtime pull Secret name: %s", strings.Join(problems, "; "))
+		}
+		if cfg.RegistryPush == "" && !buildConsumesRuntime {
+			return errors.New("registry runtime pull Secret requires --registry-push for image load or a managed BuildKit build with --buildkit-runtime/--registry-runtime")
+		}
+	}
+	return nil
 }
 
 func New(ctx context.Context, cfg Config, deps Dependencies) (*Engine, error) {
@@ -157,15 +216,18 @@ func New(ctx context.Context, cfg Config, deps Dependencies) (*Engine, error) {
 	if cfg.ClusterDomain == "" {
 		cfg.ClusterDomain = "cluster.local"
 	}
+	cfg.DNSDomain = strings.TrimSuffix(cfg.DNSDomain, ".")
+	cfg.ClusterDomain = strings.TrimSuffix(cfg.ClusterDomain, ".")
+	if problems := validation.IsDNS1123Subdomain(cfg.DNSDomain); len(problems) != 0 {
+		return nil, fmt.Errorf("invalid dns domain %q: %s", cfg.DNSDomain, strings.Join(problems, "; "))
+	}
 	if problems := validation.IsDNS1123Subdomain(cfg.ClusterDomain); len(problems) != 0 {
 		return nil, fmt.Errorf("invalid cluster domain %q: %s", cfg.ClusterDomain, strings.Join(problems, "; "))
 	}
-	normalizedDNS := strings.TrimSuffix(cfg.DNSDomain, ".")
-	normalizedCluster := strings.TrimSuffix(cfg.ClusterDomain, ".")
-	if normalizedDNS == normalizedCluster ||
-		strings.HasSuffix(normalizedDNS, "."+normalizedCluster) ||
-		strings.HasSuffix(normalizedCluster, "."+normalizedDNS) {
-		return nil, fmt.Errorf("dns domain %q must not overlap cluster domain %q", normalizedDNS, normalizedCluster)
+	if cfg.DNSDomain == cfg.ClusterDomain ||
+		strings.HasSuffix(cfg.DNSDomain, "."+cfg.ClusterDomain) ||
+		strings.HasSuffix(cfg.ClusterDomain, "."+cfg.DNSDomain) {
+		return nil, fmt.Errorf("dns domain %q must not overlap cluster domain %q", cfg.DNSDomain, cfg.ClusterDomain)
 	}
 	if cfg.VolumeSize == "" {
 		cfg.VolumeSize = "1Gi"
@@ -179,6 +241,19 @@ func New(ctx context.Context, cfg Config, deps Dependencies) (*Engine, error) {
 	if cfg.ArchiveMaxBytes <= 0 {
 		cfg.ArchiveMaxBytes = defaultArchiveMaxBytes
 	}
+	switch cfg.MetricsSource {
+	case "", "kubernetes":
+	default:
+		return nil, fmt.Errorf("unsupported metrics source %q: only \"kubernetes\" is supported", cfg.MetricsSource)
+	}
+	metrics := deps.Metrics
+	if metrics == nil && cfg.MetricsSource == "kubernetes" {
+		source, err := newKubernetesMetricsSource(deps.RestConfig)
+		if err != nil {
+			return nil, err
+		}
+		metrics = source
+	}
 	bindRoots, err := openBindRoots(cfg.BindRoots)
 	if err != nil {
 		return nil, err
@@ -188,19 +263,10 @@ func New(ctx context.Context, cfg Config, deps Dependencies) (*Engine, error) {
 		closeBindRoots(bindRoots)
 		return nil, err
 	}
-	if cfg.RegistryRuntime != "" && cfg.RegistryPush == "" {
-		return nil, errors.New("registry runtime repository requires registry push repository")
-	}
-	if cfg.RegistryPushAuthFile != "" && cfg.RegistryPush == "" {
-		return nil, errors.New("registry push authentication requires registry push repository")
-	}
-	if cfg.RegistryRuntimeSecret != "" {
-		if cfg.RegistryPush == "" {
-			return nil, errors.New("registry runtime pull Secret requires registry push repository")
-		}
-		if problems := validation.IsDNS1123Subdomain(cfg.RegistryRuntimeSecret); len(problems) != 0 {
-			return nil, fmt.Errorf("invalid registry runtime pull Secret name: %s", strings.Join(problems, "; "))
-		}
+	if err := validateRegistryHandoffConfig(cfg); err != nil {
+		closeBindRoots(bindRoots)
+		closeBindPVCMappings(bindPVC)
+		return nil, err
 	}
 	if cfg.ClusterDNSNamespace == "" {
 		cfg.ClusterDNSNamespace = "kube-system"
@@ -223,7 +289,7 @@ func New(ctx context.Context, cfg Config, deps Dependencies) (*Engine, error) {
 	e := &Engine{
 		client: deps.Client, namespace: cfg.Namespace, scope: cfg.Scope, root: root, cfg: cfg, bindRoots: bindRoots, bindPVC: bindPVC,
 		ctx:     ctx,
-		runtime: deps.Runtime, images: deps.Images, dns: deps.DNS, ports: deps.Ports, logf: logf,
+		runtime: deps.Runtime, images: deps.Images, dns: deps.DNS, ports: deps.Ports, metrics: metrics, logf: logf,
 		mux: http.NewServeMux(), streams: map[string][]io.Closer{},
 		publishers: map[string][]Publisher{}, events: map[chan Event]struct{}{},
 	}
@@ -247,15 +313,8 @@ func New(ctx context.Context, cfg Config, deps Dependencies) (*Engine, error) {
 	if cfg.BuildKitImage == "" && cfg.BuildKitAllowSetuidHelper {
 		return nil, errors.New("--buildkit-allow-setuid-helper is only valid with --buildkit-image")
 	}
-	if cfg.BuildKitImage != "" || cfg.BuildKitEndpoint != "" {
-		pushBase := cfg.BuildKitPush
-		if pushBase == "" {
-			pushBase = cfg.RegistryPush
-		}
-		runtimeBase := cfg.BuildKitRuntime
-		if runtimeBase == "" {
-			runtimeBase = cfg.RegistryRuntime
-		}
+	if buildKitTransportConfigured(cfg) {
+		pushBase, runtimeBase := resolvedBuildKitRegistryBases(cfg)
 		if pushBase == "" || runtimeBase == "" {
 			return nil, errors.New("BuildKit builds require --buildkit-push and --buildkit-runtime (or registry push/runtime defaults) so built images can be handed off")
 		}
@@ -316,6 +375,10 @@ func New(ctx context.Context, cfg Config, deps Dependencies) (*Engine, error) {
 			backendCheck = managed.Check
 			backendVerified = managed.Ready
 		}
+		var pushAuth *RegistryAuth
+		if managed != nil {
+			pushAuth = managed.pushAuth
+		}
 		buildkit, err := NewBuildKitProxy(ctx, BuildKitOptions{
 			Endpoint: endpoint, CAFile: cfg.BuildKitCAFile, CertFile: cfg.BuildKitCertFile,
 			KeyFile: cfg.BuildKitKeyFile, ServerName: cfg.BuildKitServerName,
@@ -323,7 +386,7 @@ func New(ctx context.Context, cfg Config, deps Dependencies) (*Engine, error) {
 			OnBuild: e.registerBuiltImage, FetchConfig: e.fetchBuiltImageConfig,
 			ResolveLocalImage: e.resolveLocalImageReference,
 			BackendCheck:      backendCheck, BackendVerified: backendVerified,
-			VerifyBuiltTag: e.verifyBuiltTag,
+			VerifyBuiltTag: e.verifyBuiltTag, PushAuth: pushAuth,
 		})
 		if err != nil {
 			return nil, err

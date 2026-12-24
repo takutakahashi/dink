@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"io"
@@ -128,6 +129,50 @@ func filterRetainedLogs(data []byte, options LogOptions) []byte {
 		kept = kept[int64(len(kept))-options.Tail:]
 	}
 	return bytes.Join(kept, nil)
+}
+
+// filterLogLine applies Docker's --since/--until selection to one line of a
+// timestamped Kubernetes log stream. stop reports that the line is past
+// --until, so no later line can qualify either.
+func filterLogLine(line []byte, options LogOptions) (payload []byte, emit, stop bool) {
+	stamp, rest, ok := splitLogTimestamp(line)
+	if !ok {
+		return line, len(line) > 0, false
+	}
+	if !options.Since.IsZero() && stamp.Before(options.Since) {
+		return nil, false, false
+	}
+	if !options.Until.IsZero() && stamp.After(options.Until) {
+		return nil, false, true
+	}
+	if options.Timestamps {
+		return line, true, false
+	}
+	return rest, len(rest) > 0, false
+}
+
+// writeFilteredLogs copies a timestamped log stream to the Docker response,
+// dropping lines outside --since/--until and hiding the timestamps when the
+// client did not request them.
+func writeFilteredLogs(stream io.Reader, out streamPair, options LogOptions) error {
+	reader := bufio.NewReaderSize(stream, 32*1024)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			payload, emit, stop := filterLogLine(line, options)
+			if emit && len(payload) > 0 {
+				if _, err := out.stdout.Write(payload); err != nil {
+					return nil
+				}
+			}
+			if stop {
+				return nil
+			}
+		}
+		if readErr != nil {
+			return nil
+		}
+	}
 }
 
 func splitLogTimestamp(line []byte) (time.Time, []byte, bool) {

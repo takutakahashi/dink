@@ -39,8 +39,10 @@ networks and the scoped DNS resolver remain allowed). Supplying both lets dink
 generate an IPBlock exception for cluster-internal ranges so that external
 egress is possible. Invalid, IPv6, or `/0` CIDRs are rejected.
 
-`--cluster-domain` defaults to `cluster.local`; change it when the cluster uses
-a different DNS suffix. Workloads may query only the dink scoped resolver, not
+`--dns-domain` defaults to `dink.local` and controls the private aliases dink
+publishes. `--cluster-domain` defaults to `cluster.local`; change it when the
+cluster uses a different DNS suffix. Both must be DNS subdomains, and neither may
+be a suffix of the other. Workloads may query only the dink scoped resolver, not
 kube-dns directly. `--shim-image` defaults to the static
 `busybox:1.37-musl` image and is used only to stage the per-member process gate
 for predeclared `network_mode` groups.
@@ -93,10 +95,18 @@ config JSON file (normally an operator-mounted Kubernetes Secret; never a
 ConfigMap and never ambient `~/.docker/config.json`). Credential helpers are not
 executed. Anonymous push is accepted only for a loopback registry, for
 disposable test registries; a non-loopback push registry requires
-`--registry-push-auth-file`. When `--registry-runtime` is private, configure
-`--registry-runtime-secret` with the name of an operator-created
-`kubernetes.io/dockerconfigjson` Secret in the same namespace. dink records only
-the Secret name for kubelet and never reads or stores its contents.
+`--registry-push-auth-file`. When `--registry-runtime` or `--buildkit-runtime`
+is private, configure `--registry-runtime-secret` with the name of an
+operator-created `kubernetes.io/dockerconfigjson` Secret in the same namespace.
+For images loaded through `/images/load`, dink records only the Secret name for
+kubelet and never reads its contents. For a managed BuildKit build, dink reads
+the same Secret in memory to verify the pushed scoped tag and fetch the image
+configuration through the runtime-visible registry; it never mounts the Secret
+into the builder, copies it into a ConfigMap or image record, or logs it.
+`--registry-push-auth-file` can supply the same runtime credentials when no
+runtime Secret is configured. A build-only deployment can set either option
+without `--registry-push`; `/images/load` and `/images/import` stay disabled
+because the general backend still has no push repository.
 
 ## Compose builds and read-only host inputs
 
@@ -165,11 +175,18 @@ container record, and schedules no Pod on its behalf. The build E2E asserts
 that no such fallback container appears.
 
 `--buildkit-push-secret` names an operator-created `dockerconfigjson` Secret
-that is mounted read-only into the managed builder. It is opt-in, dink never
-reads or persists its contents, and it is **implemented but not live-verified**:
-stock BuildKit exporters obtain registry credentials from the active session,
-so a mounted Secret alone may not authenticate a push. Treat authenticated
-builder pushes as an open gap until verified end to end.
+for authenticated managed-builder pushes. dink reads and validates the Secret
+at startup, keeps only the credential for the exact builder-visible registry
+authority in memory, and never mounts it into the builder, copies it into a
+ConfigMap, records it, or logs it. During a Buildx `/session`, the client's
+Buildx credentials are queried first and forwarded unmodified; the operator
+credential is used only to answer an empty credential for that same registry
+authority and is never written back into the session. Basic and identity token
+credentials use BuildKit's `Credentials` path, while a static registry token is
+served through a scoped temporary signing authority generated in memory. Client
+credentials are never replaced, injected, or persisted. This path is
+implemented and unit-tested; live verification against an authenticated
+registry is tracked in `e2e/scenarios/catalog.yaml`.
 
 Read-only Compose `volumes:` (directory or file), `configs:`, and `secrets:`
 are snapshotted into Pod-scoped Kubernetes Secrets. Authorize only the
@@ -230,6 +247,35 @@ have passed live. The operator must guarantee that the mapping root is not
 writable by untrusted daemon-side users and that the daemon and workload Pods
 actually share the PVC; use a named dink volume when that mapping is not
 available.
+
+## Container statistics
+
+`docker stats` and `GET /containers/{id}/stats` need an explicit Kubernetes
+metrics source:
+
+```bash
+./dink ... --metrics-source=kubernetes
+```
+
+dink reads `metrics.k8s.io/v1beta1` PodMetrics through its existing API
+connection and reports the container's CPU and memory usage in Docker's
+response shape. Without the flag the route returns 501 and names the
+prerequisite; a stopped container returns 409 and an unavailable metrics API
+returns 503. metrics.k8s.io exposes CPU as a nanocore gauge, not the cumulative
+counter Docker expects, so dink accumulates a monotonic
+`cpu_stats.total_usage` across streamed samples and normalizes `online_cpus`
+to 1; `precpu_stats` carries the previous sample. PID, block-I/O, and network
+counters are reported as zero because Kubernetes metrics do not provide them,
+and the memory limit comes from the Pod spec. If the backing Pod is replaced
+with a new UID, the stream ends rather than reporting the new generation's
+metrics as the old container. The metrics source was live-verified with a
+disposable Role on k3s. The first PodMetrics object lagged the container by
+several polls, so dink now waits up to 30s only for explicitly transient
+missing-metrics responses and sets `Retry-After: 2` if that bounded wait
+times out. Authorization and API-discovery failures still return immediately.
+The bounded-wait addition is unit-tested and live-verified: `e2e/stats.sh`
+completed on k3s, retrying only the transient cold-start 503 and still returning
+409 for stopped containers.
 
 ## Namespace and cleanup contract
 
@@ -296,11 +342,16 @@ rules:
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
     verbs: ["get", "list", "create", "update", "delete"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get"]
 ```
 
 `pods/attach`, `pods/exec`, and `pods/portforward` are used for streaming and
 published ports. `secrets` is only needed for private-registry pulls and the
 standalone config/secret APIs; anonymous pulls do not read or create Secrets.
+The `metrics.k8s.io` rule is only needed with `--metrics-source=kubernetes`;
+without it the stats route returns 501 rather than reading node data.
 
 ### Trust assumptions
 

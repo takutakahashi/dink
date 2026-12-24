@@ -759,6 +759,47 @@ func readRegistryAuthFile(path string) (map[string]registryAuthFileEntry, bool, 
 	return document.Auths, document.CredsStore != "" || len(document.CredHelpers) > 0, nil
 }
 
+// registryAuthFromDockerConfig resolves one static credential entry from an
+// in-memory dockerconfigjson Secret. It never executes credential helpers and
+// does not retain the raw document after returning.
+func registryAuthFromDockerConfig(data []byte, host string) (*RegistryAuth, error) {
+	host = normalizeRegistryAuthHost(host)
+	if host == "" {
+		return nil, errors.New("configured registry auth requires a registry host")
+	}
+	if len(data) == 0 {
+		return nil, errors.New("configured registry auth data is empty")
+	}
+	if len(data) > maxRegistryAuthFileBytes {
+		return nil, errors.New("configured registry auth data exceeds the size limit")
+	}
+	var document registryAuthFile
+	if err := json.Unmarshal(data, &document); err != nil {
+		return nil, errors.New("configured registry auth data is not valid Docker config JSON")
+	}
+	if len(document.Auths) == 0 {
+		if document.CredsStore != "" || len(document.CredHelpers) > 0 {
+			return nil, errors.New("credential helpers are not supported; provide static auths in the configured Secret")
+		}
+		return nil, errors.New("configured registry auth data contains no auths")
+	}
+	keys := make([]string, 0, len(document.Auths))
+	for key := range document.Auths {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if normalizeRegistryAuthHost(key) != host {
+			continue
+		}
+		return registryCredentialsFromEntry(document.Auths[key], host)
+	}
+	if document.CredsStore != "" || len(document.CredHelpers) > 0 {
+		return nil, fmt.Errorf("configured registry auth data has no static credentials for %s; credential helpers are not supported", host)
+	}
+	return nil, fmt.Errorf("configured registry auth data has no credentials for %s", host)
+}
+
 func authenticatorFromEntry(entry registryAuthFileEntry) (authn.Authenticator, error) {
 	username, password := entry.Username, entry.Password
 	if username == "" && entry.Auth != "" {

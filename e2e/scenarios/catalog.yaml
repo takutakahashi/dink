@@ -156,7 +156,7 @@ scenarios:
     prerequisites:
       dink: running daemon started with --buildkit-image plus --buildkit-push and --buildkit-runtime (or registry defaults); endpoint-only --buildkit-endpoint is refused with 501 on /grpc and /session
       builder: dink-managed rootless BuildKit Pod; its egress is limited to the scoped push repository
-      registry: kubelet must be able to pull the built digest from --buildkit-runtime; dink needs a runtime pull Secret or static auth
+      registry: kubelet must be able to pull the built digest from --buildkit-runtime; dink needs a runtime pull Secret or static auth, and either may be configured without --registry-push in a build-only deployment
       builder-egress: if the builder-visible registry is a Pod behind a Service and the CNI does not match Pod IPs via ipBlock, pass --buildkit-registry-namespace plus --buildkit-registry-pod-selector key=value
       client: docker CLI with compose plugin and Go toolchain (mise go@1.25 or DINK_E2E_GO)
       kubernetes: none from the harness (the daemon already has credentials)
@@ -187,7 +187,10 @@ scenarios:
       earlier run used a supervisor-supplied external fixture before the
       managed-transport gate. Buildx's docker driver probes /grpc; the required
       501 when the transport is unavailable makes it try its client-side
-      docker-container driver. dink rejects that privileged builder container
+      docker-container driver. The scenario uses an unauthenticated disposable
+      registry and does not cover the unit-tested --buildkit-push-secret
+      fallback, which still needs an authenticated-registry E2E. dink rejects
+      that privileged builder container
       and schedules no Pod, and the harness snapshots buildx_buildkit_*
       containers before each build and fails if one appears. The harness never
       starts a builder itself.
@@ -353,6 +356,7 @@ scenarios:
       - stopping the peer leaves the owner running and serving
       - restarting the peer in the same Pod generation works
       - removing the peer leaves the owner running and serving
+      - stopping the owner removes the shared Pod, marks members stopped, and rejects a peer restart without the owner Pod
       - a second predeclared peer exits naturally with code 23 while its owner stays running
       - docker wait and inspect report exit 23 and docker logs remain readable from the retained owned Pod
       - removing the naturally exited peer leaves the owner running
@@ -366,8 +370,10 @@ scenarios:
       Pod IP, peer logs/exec over loopback, and peer stop leaving owner HTTP
       reachable. The supervisor also verified peer restart/removal, a peer
       natural exit with owner survival, and the post-fix retained-Pod logs
-      behavior. This checked-in scenario passed live with the combined
-      sequence and cleanup.
+      behavior. The latest run confirmed that stopping the owner terminates both
+      member records, removes the shared Pod, and rejects a peer restart with no
+      live owner Pod; cleanup succeeded. This checked-in scenario passed
+      live with the combined sequence and cleanup.
 
   - name: compose-build-dependency
     entrypoint: e2e/build-deps.sh
@@ -547,3 +553,31 @@ scenarios:
       platform query encodings were exercised, arm64 and amd64 BusyBox shared
       one tag with distinct IDs, and docker create --platform reported the
       arm64 ID. The arm64 container is never started on the amd64 test node.
+
+  - name: container-stats-metrics-source
+    entrypoint: e2e/stats.sh
+    timeout_seconds: 180
+    prerequisites:
+      dink: running daemon started with --metrics-source=kubernetes
+      cluster: metrics.k8s.io/v1beta1 PodMetrics served (normally metrics-server); the daemon Role needs get on metrics.k8s.io pods
+      client: docker CLI, curl, jq
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_STATS_IMAGE: optional, default busybox:1.37
+    covers:
+      - one-shot raw stats identify the container and carry read, cpu, and memory fields
+      - online_cpus is normalized to 1 and memory usage is a positive byte count
+      - streamed samples keep precpu continuity and total_usage is monotonic
+      - docker stats --no-stream consumes the response
+      - stopped container statistics return 409
+    cleanup:
+      - force-removes the container record created by the scenario
+    note: >-
+      The supervisor live-verified the metrics source with a disposable Role:
+      the initial PodMetrics objects lagged several polls, after which one-shot
+      identity/memory, stream continuity, and docker stats --no-stream passed.
+      The checked-in scenario now retries only a transient cold-start 503, and
+      the daemon waits up to 30s for the first sample with Retry-After on a
+      bounded timeout. The final retry patch completed live on k3s with exit 0,
+      retrying only the transient cold-start 503 and still returning 409 for a
+      stopped container.

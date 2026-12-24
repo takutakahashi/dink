@@ -31,12 +31,13 @@ func main() {
 	podCIDRs := flag.String("pod-cidrs", "", "comma-separated pod CIDRs excluded from external egress; omit to deny external egress")
 	serviceCIDRs := flag.String("service-cidrs", "", "comma-separated service CIDRs excluded from external egress; omit to deny external egress")
 	registryPush := flag.String("registry-push", "", "base repository for images loaded through /images/load; dink appends an instance- and image-isolated path (for example 127.0.0.1:5000/dink)")
-	registryRuntime := flag.String("registry-runtime", "", "base repository visible to Kubernetes for loaded images; defaults to --registry-push")
+	registryRuntime := flag.String("registry-runtime", "", "base repository visible to Kubernetes for loaded images; defaults to --registry-push and is also the BuildKit runtime fallback")
 	registryPushAuthFile := flag.String("registry-push-auth-file", "", "path to a static Docker config JSON auth file for configured registries; mount it from an operator Secret, never a ConfigMap")
-	registryRuntimeSecret := flag.String("registry-runtime-secret", "", "name of an operator-created dockerconfigjson Secret used by kubelet to pull loaded images from --registry-runtime")
+	registryRuntimeSecret := flag.String("registry-runtime-secret", "", "name of an operator-created dockerconfigjson Secret used by kubelet to pull loaded or built images; for BuildKit builds dink also reads it in memory to verify the runtime tag, without mounting it into the builder")
 	registryAllowHTTP := flag.Bool("registry-allow-http", false, "TEST ONLY: permit plain HTTP to configured push/runtime registries; loopback and RFC1918 addresses are otherwise rejected because the registry client would silently use HTTP")
 	imageLoadMaxBytes := flag.Int64("image-load-max-bytes", 4<<30, "maximum Docker image archive size accepted by /images/load")
 	archiveMaxBytes := flag.Int64("container-archive-max-bytes", 1<<30, "maximum tar archive size accepted by the container archive/copy API")
+	metricsSource := flag.String("metrics-source", "", "optional container statistics source for docker stats; \"kubernetes\" reads CPU and memory from metrics.k8s.io")
 	var bindRoots stringList
 	flag.Var(&bindRoots, "bind-source-root", "daemon-authorized root for read-only Compose bind/config/secret sources; repeat for multiple roots; dink snapshots contents into Pod-scoped Kubernetes Secrets and never creates hostPath volumes")
 	var bindPVCMappings stringList
@@ -48,14 +49,14 @@ func main() {
 	buildKitKeyFile := flag.String("buildkit-key-file", "", "client key for mutual-TLS BuildKit")
 	buildKitServerName := flag.String("buildkit-server-name", "", "TLS server name for the BuildKit endpoint")
 	buildKitPush := flag.String("buildkit-push", "", "builder-visible registry base repository for translated build exports; defaults to --registry-push")
-	buildKitRuntime := flag.String("buildkit-runtime", "", "runtime-visible registry base repository for built images; defaults to --registry-runtime")
+	buildKitRuntime := flag.String("buildkit-runtime", "", "runtime-visible registry base repository for built images; defaults to --registry-runtime and works without --registry-push")
 	buildKitImage := flag.String("buildkit-image", "", "opt-in managed rootless BuildKit Pod image (for example moby/buildkit:v0.26.1-rootless)")
 	buildKitSeccomp := flag.String("buildkit-seccomp-profile", "RuntimeDefault", "seccomp profile for the managed BuildKit Pod (RuntimeDefault, Unconfined, or Localhost); relaxing requires operator authorization")
 	buildKitAppArmor := flag.String("buildkit-apparmor-profile", "RuntimeDefault", "AppArmor profile for the managed BuildKit Pod (RuntimeDefault, Unconfined, or Localhost); relaxing requires operator authorization")
 	buildKitInsecureRegistry := flag.Bool("buildkit-insecure-registry", false, "TEST ONLY: configure the managed builder to use plain HTTP for its builder-visible registry")
 	buildKitRegistryNamespace := flag.String("buildkit-registry-namespace", "", "namespace of the operator-owned registry Pods the managed builder may reach; defaults to the dink namespace")
 	buildKitRegistryPodSelector := flag.String("buildkit-registry-pod-selector", "", "key=value[,key=value] label selector for the operator-owned registry Pods the managed builder may reach; needed when the CNI does not match Pod IPs via ipBlock")
-	buildKitPushSecret := flag.String("buildkit-push-secret", "", "optional operator-created dockerconfigjson Secret mounted read-only into the managed builder for registry push; never read or copied by dink")
+	buildKitPushSecret := flag.String("buildkit-push-secret", "", "optional operator-created dockerconfigjson Secret for authenticated managed-builder pushes; read in memory and used only as a scoped /session fallback when Buildx supplies no credentials for the configured builder registry; never mounted into the builder or persisted")
 	buildKitAllowSetuidHelper := flag.Bool("buildkit-allow-setuid-helper", false, "opt-in: clear no_new_privs and add SETUID/SETGID for the managed rootless builder so newuidmap/newgidmap can create a user namespace; never enables privileged, host namespaces, hostPath, or token mounts")
 	flag.Parse()
 
@@ -85,7 +86,7 @@ func main() {
 		RegistryPush: *registryPush, RegistryRuntime: *registryRuntime,
 		RegistryPushAuthFile: *registryPushAuthFile, RegistryRuntimeSecret: *registryRuntimeSecret,
 		RegistryAllowHTTP: *registryAllowHTTP,
-		ImageLoadMaxBytes: *imageLoadMaxBytes, ArchiveMaxBytes: *archiveMaxBytes,
+		ImageLoadMaxBytes: *imageLoadMaxBytes, ArchiveMaxBytes: *archiveMaxBytes, MetricsSource: *metricsSource,
 		BindRoots: []string(bindRoots), BindPVCMappings: []string(bindPVCMappings), BindSourceMaxBytes: *bindSourceMaxBytes,
 		BuildKitEndpoint: *buildKitEndpoint, BuildKitCAFile: *buildKitCAFile,
 		BuildKitCertFile: *buildKitCertFile, BuildKitKeyFile: *buildKitKeyFile,

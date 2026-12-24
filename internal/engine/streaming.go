@@ -15,6 +15,9 @@ import (
 	"time"
 
 	core "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -134,15 +137,50 @@ func matchEvent(event Event, filters filterSet) bool {
 	return true
 }
 
+// parseDockerTime accepts the encodings the Docker CLI sends for
+// --since/--until on logs and events: an RFC3339 timestamp or a Unix
+// timestamp. The CLI converts a user-supplied RFC3339 value into
+// "seconds.nanoseconds" before putting it on the query string (for example
+// since=1767225602.123456789), so the fractional form must parse without
+// losing nanosecond precision.
 func parseDockerTime(value string) (time.Time, error) {
 	if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
 		return parsed, nil
 	}
-	seconds, err := strconv.ParseInt(value, 10, 64)
+	seconds, nanos, err := parseUnixTimestamp(value)
 	if err != nil {
 		return time.Time{}, err
 	}
-	return time.Unix(seconds, 0), nil
+	return time.Unix(seconds, nanos), nil
+}
+
+// parseUnixTimestamp mirrors docker/api/types/time.ParseTimestamp: an
+// optional fractional part with up to nanosecond precision. Integer seconds
+// and fractional seconds are both accepted; the fraction is padded on the
+// right so "1.5" means 500ms.
+func parseUnixTimestamp(value string) (int64, int64, error) {
+	secondsPart, fractionPart, hasFraction := strings.Cut(value, ".")
+	seconds, err := strconv.ParseInt(secondsPart, 10, 64)
+	if err != nil {
+		return 0, 0, err
+	}
+	if !hasFraction {
+		return seconds, 0, nil
+	}
+	if fractionPart == "" {
+		return 0, 0, fmt.Errorf("empty fractional seconds")
+	}
+	if len(fractionPart) > 9 {
+		return 0, 0, fmt.Errorf("too many fractional digits")
+	}
+	nanos, err := strconv.ParseInt(fractionPart, 10, 64)
+	if err != nil {
+		return 0, 0, err
+	}
+	for digits := len(fractionPart); digits < 9; digits++ {
+		nanos *= 10
+	}
+	return seconds, nanos, nil
 }
 
 type frameWriter struct {
@@ -238,7 +276,21 @@ func (e *Engine) containerLogs(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	stream, err := e.runtime.Logs(r.Context(), pod.Name, pod.UID, c.kubeContainer(), options)
+	// Filtering by --since/--until needs timestamps even when the client did
+	// not ask to see them; kubelet can only select by whole seconds, so the
+	// exact nanosecond boundary is applied here after the stream arrives.
+	filterTime := !options.Since.IsZero() || !options.Until.IsZero()
+	streamOptions := options
+	if filterTime {
+		streamOptions.Timestamps = true
+	}
+	logCtx := r.Context()
+	if options.Follow && !options.Until.IsZero() && time.Until(options.Until) > 0 {
+		var cancel context.CancelFunc
+		logCtx, cancel = context.WithDeadline(logCtx, options.Until)
+		defer cancel()
+	}
+	stream, err := e.runtime.Logs(logCtx, pod.Name, pod.UID, c.kubeContainer(), streamOptions)
 	if err != nil {
 		return err
 	}
@@ -250,6 +302,9 @@ func (e *Engine) containerLogs(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(http.StatusOK)
 	output := newStreamPair(w, tty)
+	if filterTime {
+		return writeFilteredLogs(stream, output, options)
+	}
 	controller := http.NewResponseController(w)
 	buffer := make([]byte, 32*1024)
 	for {
@@ -271,6 +326,8 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	endAttach := e.beginAttach(c.ID)
+	defer endAttach()
 	// docker run/start (and therefore Compose run) opens the attach stream
 	// before starting the container. Inspect the current state only to pick
 	// the right output source; the Pod may legitimately not exist yet.
@@ -300,9 +357,13 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) error {
 		defer e.unregisterResize(key, queue)
 		resizeChannel = queue.channel()
 	}
+	return e.streamContainerAttach(streamCtx, r, c, initiallyRunning, input, output, tty, resizeChannel)
+}
 
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
+// streamContainerAttach owns the transport-independent attach lifecycle. The
+// Docker hijacked endpoint and the WebSocket endpoint differ only in their
+// upgraded connection and stream framing.
+func (e *Engine) streamContainerAttach(ctx context.Context, r *http.Request, c ContainerRecord, initiallyRunning bool, input io.Reader, output streamPair, tty bool, resizeChannel <-chan TerminalSize) error {
 	pod, err := e.waitForAttach(ctx, c.ID)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
@@ -310,6 +371,9 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) error {
 		}
 		return nil
 	}
+	sessionCtx, sessionCancel := context.WithCancel(ctx)
+	defer sessionCancel()
+	go e.cancelAttachWhenPodGone(sessionCtx, pod.Name, pod.UID, sessionCancel)
 
 	stdin := queryTrue(r, "stdin")
 	stdout := queryTrue(r, "stdout")
@@ -322,13 +386,13 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) error {
 	useLogs := queryTrue(r, "logs") || !initiallyRunning
 	if useLogs {
 		if stdin {
-			go e.attachStdin(streamCtx, pod, c.kubeContainer(), input, tty, resizeChannel)
+			go e.attachStdin(sessionCtx, pod, c.kubeContainer(), input, tty, resizeChannel)
 		}
 		if stdout || stderr {
 			// Kubernetes log streams do not carry per-stream headers, so
 			// combined output is emitted on the stdout stream. This is a
 			// documented limitation of the Kubernetes backend.
-			if err := e.copyAttachLogs(ctx, pod, c.kubeContainer(), output.stdout); err != nil && !errors.Is(err, context.Canceled) {
+			if err := e.copyAttachLogs(sessionCtx, pod, c.kubeContainer(), output.stdout); err != nil && !errors.Is(err, context.Canceled) {
 				e.logf("attach logs %s: %v", c.Name, err)
 			}
 		}
@@ -338,7 +402,7 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) error {
 	if !stdin {
 		input = nil
 	}
-	err = e.runtime.Attach(streamCtx, AttachRequest{
+	err = e.runtime.Attach(sessionCtx, AttachRequest{
 		Namespace: e.namespace, Pod: pod.Name, PodUID: pod.UID, Container: c.kubeContainer(),
 		Stdin: stdin, Stdout: stdout, Stderr: stderr,
 		Tty: tty, In: input, Out: output.stdout, Err: output.stderr,
@@ -350,23 +414,52 @@ func (e *Engine) containerAttach(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// cancelAttachWhenPodGone stops a hijacked attach/log stream when its exact
+// Kubernetes Pod disappears. Kubelet can leave a followed log response open
+// while the Pod is being deleted; without this cancellation an accepted
+// docker/Compose attach could remain blocked long after auto-remove finishes.
+func (e *Engine) cancelAttachWhenPodGone(ctx context.Context, podName string, podUID types.UID, cancel context.CancelFunc) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		current, err := e.client.CoreV1().Pods(e.namespace).Get(ctx, podName, meta.GetOptions{})
+		if apierrors.IsNotFound(err) || (err == nil && current.UID != podUID) {
+			cancel()
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 // waitForAttach waits for the owned Pod created by a concurrent start. Attach
 // itself is read-only and must never take the engine mutation lock.
 func (e *Engine) waitForAttach(ctx context.Context, id string) (*core.Pod, error) {
-	_, c, err := e.findContainer(ctx, id)
-	if err != nil {
-		return nil, err
-	}
 	timeout := time.NewTimer(5 * time.Minute)
 	defer timeout.Stop()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
+	seenPodUID := types.UID("")
 	for {
+		_, c, err := e.findContainer(ctx, id)
+		if err != nil {
+			if statusOf(err) == http.StatusNotFound {
+				return nil, fail(409, "container %s was removed before it could be attached", id)
+			}
+			return nil, err
+		}
 		pod, err := e.podFor(ctx, c)
 		if err != nil {
 			return nil, err
 		}
 		if pod != nil && pod.UID != "" {
+			if seenPodUID != "" && pod.UID != seenPodUID {
+				return nil, fail(409, "Kubernetes pod identity changed while waiting for container attach")
+			}
+			seenPodUID = pod.UID
 			status := podContainerStatus(pod, c.kubeContainer())
 			if status != nil && (status.State.Running != nil || status.State.Terminated != nil) {
 				return pod, nil
@@ -374,13 +467,76 @@ func (e *Engine) waitForAttach(ctx context.Context, id string) (*core.Pod, error
 			if pod.Status.Phase == core.PodFailed || pod.Status.Phase == core.PodSucceeded {
 				return pod, nil
 			}
+		} else if seenPodUID != "" {
+			return nil, fail(409, "Kubernetes pod for container %s disappeared while waiting for attach", c.Name)
 		}
+		// A stopped record is not terminal here: docker start -a and
+		// docker restart -a attach before the replacement Pod exists, so the
+		// request must keep waiting. Auto-remove removes the record itself,
+		// which the 404 check above reports promptly.
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-timeout.C:
 			return nil, fail(504, "timed out waiting for container to attach")
 		case <-ticker.C:
+		}
+	}
+}
+
+// beginAttach registers an accepted attach request until its handler is
+// completely finished. auto-remove uses this lease to avoid deleting the
+// Kubernetes Pod while logs are still being drained for docker/Compose run.
+// The returned function is idempotent so error paths can defer it safely.
+func (e *Engine) beginAttach(id string) func() {
+	e.attachMu.Lock()
+	if e.attaches == nil {
+		e.attaches = map[string]int{}
+	}
+	e.attaches[id]++
+	e.attachMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			e.attachMu.Lock()
+			defer e.attachMu.Unlock()
+			remaining := e.attaches[id] - 1
+			if remaining > 0 {
+				e.attaches[id] = remaining
+				return
+			}
+			delete(e.attaches, id)
+			if done := e.attachDone[id]; done != nil {
+				close(done)
+				delete(e.attachDone, id)
+			}
+		})
+	}
+}
+
+// waitForAttachDrain waits until no accepted attach request still holds a
+// lease for the container. The caller supplies a bounded deadline because an
+// abandoned client may keep a streaming connection open indefinitely.
+func (e *Engine) waitForAttachDrain(ctx context.Context, id string) error {
+	for {
+		e.attachMu.Lock()
+		if e.attaches[id] == 0 {
+			e.attachMu.Unlock()
+			return nil
+		}
+		if e.attachDone == nil {
+			e.attachDone = map[string]chan struct{}{}
+		}
+		done := e.attachDone[id]
+		if done == nil {
+			done = make(chan struct{})
+			e.attachDone[id] = done
+		}
+		e.attachMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-done:
 		}
 	}
 }
@@ -706,9 +862,7 @@ func (e *Engine) systemRoutes() {
 		return e.systemDF(w, r)
 	})
 	e.handle("POST /containers/prune", true, e.pruneContainers)
-	e.handle("GET /containers/{id}/stats", false, func(w http.ResponseWriter, r *http.Request) error {
-		return fail(501, "streaming container statistics are not implemented by dink")
-	})
+	e.handle("GET /containers/{id}/stats", false, e.containerStats)
 	e.handle("POST /containers/{id}/pause", true, func(w http.ResponseWriter, r *http.Request) error {
 		return fail(501, "pausing containers is not supported by the Kubernetes runtime")
 	})

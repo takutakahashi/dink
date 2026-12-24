@@ -2,7 +2,10 @@ package engine
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
+	"compress/bzip2"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -17,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ulikunitz/xz"
 	core "k8s.io/api/core/v1"
 )
 
@@ -121,6 +125,57 @@ func archiveTarCommand(clean string, contents bool) ([]string, error) {
 
 func archiveExtractCommand(clean string) []string {
 	return []string{"tar", "-C", clean, "-xf", "-"}
+}
+
+type archiveCompression string
+
+const (
+	archiveCompressionIdentity archiveCompression = "identity"
+	archiveCompressionGzip     archiveCompression = "gzip"
+	archiveCompressionBzip2    archiveCompression = "bzip2"
+	archiveCompressionXZ       archiveCompression = "xz"
+)
+
+var (
+	gzipArchiveMagic  = []byte{0x1f, 0x8b, 0x08}
+	bzip2ArchiveMagic = []byte("BZh")
+	xzArchiveMagic    = []byte{0xfd, '7', 'z', 'X', 'Z', 0x00}
+)
+
+func detectArchiveCompression(prefix []byte) archiveCompression {
+	switch {
+	case bytes.HasPrefix(prefix, gzipArchiveMagic):
+		return archiveCompressionGzip
+	case bytes.HasPrefix(prefix, bzip2ArchiveMagic):
+		return archiveCompressionBzip2
+	case bytes.HasPrefix(prefix, xzArchiveMagic):
+		return archiveCompressionXZ
+	default:
+		return archiveCompressionIdentity
+	}
+}
+
+func decodeArchiveStream(compression archiveCompression, source io.Reader) (io.ReadCloser, error) {
+	switch compression {
+	case archiveCompressionIdentity:
+		return io.NopCloser(source), nil
+	case archiveCompressionGzip:
+		reader, err := gzip.NewReader(source)
+		if err != nil {
+			return nil, err
+		}
+		return reader, nil
+	case archiveCompressionBzip2:
+		return io.NopCloser(bzip2.NewReader(source)), nil
+	case archiveCompressionXZ:
+		reader, err := xz.NewReader(source)
+		if err != nil {
+			return nil, err
+		}
+		return io.NopCloser(reader), nil
+	default:
+		return nil, fmt.Errorf("unsupported container archive compression %q", compression)
+	}
 }
 
 func archivePathName(clean string) string {
@@ -364,20 +419,20 @@ func (e *Engine) containerArchivePut(w http.ResponseWriter, r *http.Request) err
 	if maxBytes <= 0 {
 		maxBytes = defaultArchiveMaxBytes
 	}
-	temporary, err := os.CreateTemp("", "dink-container-archive-*")
+	wire, err := os.CreateTemp("", "dink-container-archive-*")
 	if err != nil {
 		return fmt.Errorf("create container archive staging file: %w", err)
 	}
-	name := temporary.Name()
+	wireName := wire.Name()
 	defer func() {
-		_ = temporary.Close()
-		_ = os.Remove(name)
+		_ = wire.Close()
+		_ = os.Remove(wireName)
 	}()
-	if err := temporary.Chmod(0o600); err != nil {
+	if err := wire.Chmod(0o600); err != nil {
 		return fmt.Errorf("secure container archive staging file: %w", err)
 	}
 	body := http.MaxBytesReader(w, r.Body, maxBytes+1)
-	written, copyErr := io.Copy(temporary, body)
+	written, copyErr := io.Copy(wire, body)
 	var tooLarge *http.MaxBytesError
 	if errors.As(copyErr, &tooLarge) || written > maxBytes {
 		return fail(413, "container archive exceeds the configured %d byte limit", maxBytes)
@@ -388,19 +443,68 @@ func (e *Engine) containerArchivePut(w http.ResponseWriter, r *http.Request) err
 	if written == 0 {
 		return fail(400, "container archive is empty")
 	}
-	if _, err := temporary.Seek(0, io.SeekStart); err != nil {
+	if _, err := wire.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("rewind container archive staging file: %w", err)
 	}
-	if err := validateContainerArchive(temporary); err != nil {
+
+	// Docker accepts an identity tar stream and the standard gzip, bzip2, and
+	// xz wrappers. Decode every compressed stream into its own bounded staging
+	// file so validation always sees the exact tar bytes that will be replayed
+	// to the container; the container image therefore needs only plain tar.
+	buffered := bufio.NewReader(wire)
+	prefix, err := buffered.Peek(len(xzArchiveMagic))
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fail(400, "read container archive compression header: %v", err)
+	}
+	compression := detectArchiveCompression(prefix)
+	archive := wire
+	if compression == archiveCompressionIdentity {
+		if _, err := wire.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("rewind identity container archive staging file: %w", err)
+		}
+	} else {
+		decoded, err := os.CreateTemp("", "dink-container-archive-decoded-*")
+		if err != nil {
+			return fmt.Errorf("create decoded container archive staging file: %w", err)
+		}
+		decodedName := decoded.Name()
+		defer func() {
+			_ = decoded.Close()
+			_ = os.Remove(decodedName)
+		}()
+		if err := decoded.Chmod(0o600); err != nil {
+			return fmt.Errorf("secure decoded container archive staging file: %w", err)
+		}
+		decoder, err := decodeArchiveStream(compression, buffered)
+		if err != nil {
+			return fail(400, "container archive is not a valid %s stream: %v", compression, err)
+		}
+		decodedBytes, decodeErr := io.Copy(decoded, io.LimitReader(decoder, maxBytes+1))
+		closeErr := decoder.Close()
+		if decodeErr != nil {
+			return fail(400, "decompress container archive: %v", decodeErr)
+		}
+		if closeErr != nil {
+			return fail(400, "finish container archive decompression: %v", closeErr)
+		}
+		if decodedBytes > maxBytes {
+			return fail(413, "container archive decodes to more than the configured %d byte limit", maxBytes)
+		}
+		if _, err := decoded.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("rewind decoded container archive staging file: %w", err)
+		}
+		archive = decoded
+	}
+	if err := validateContainerArchive(archive); err != nil {
 		return err
 	}
-	if _, err := temporary.Seek(0, io.SeekStart); err != nil {
-		return fmt.Errorf("rewind container archive staging file: %w", err)
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("rewind validated container archive staging file: %w", err)
 	}
 	stderr := &cappedBuffer{limit: maxArchiveStderrBytes}
 	code, runErr := e.runtime.Exec(r.Context(), ExecRequest{
 		Namespace: e.namespace, Pod: pod.Name, PodUID: pod.UID, Container: c.kubeContainer(),
-		Command: archiveExtractCommand(clean), Stdin: temporary, Stderr: stderr,
+		Command: archiveExtractCommand(clean), Stdin: archive, Stderr: stderr,
 	})
 	if runErr != nil {
 		return runErr

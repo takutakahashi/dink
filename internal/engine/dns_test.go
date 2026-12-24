@@ -149,3 +149,39 @@ func TestDNSEnsureConfigMapRetriesAnOwnedConflictThenReconciles(t *testing.T) {
 		t.Fatal("reconciled ConfigMap lost dink ownership")
 	}
 }
+
+func TestCorefileUsesConfiguredDNSDomains(t *testing.T) {
+	engine, _, _ := newTestEngine(t, func(cfg *Config) {
+		cfg.DNSDomain = "proof.dink.test"
+		cfg.ClusterDomain = "isolated.cluster.test"
+	})
+	dns := NewKubeDNS(engine, nil, engine.namespace)
+	corefile := dns.corefile()
+
+	private := corefileBlock(t, corefile, "proof.dink.test")
+	if !strings.Contains(private, "hosts /etc/coredns/hosts") {
+		t.Fatalf("configured private domain block does not serve hosts:\n%s", private)
+	}
+	if strings.Contains(private, "template ") || strings.Contains(private, "forward ") {
+		t.Fatalf("configured private domain block must be authoritative only:\n%s", private)
+	}
+
+	cluster := corefileBlock(t, corefile, "isolated.cluster.test")
+	if !strings.Contains(cluster, "template ANY ANY isolated.cluster.test") || !strings.Contains(cluster, "rcode NXDOMAIN") {
+		t.Fatalf("configured cluster domain block does not deny the zone:\n%s", cluster)
+	}
+	if strings.Contains(cluster, "forward ") {
+		t.Fatalf("configured cluster domain denial block must not forward:\n%s", cluster)
+	}
+	if strings.Contains(cluster, "hosts /etc/coredns/hosts") {
+		t.Fatalf("configured cluster domain block must not serve private aliases:\n%s", cluster)
+	}
+
+	hosts := dns.hosts([]DNSEntry{{IP: "10.0.0.7", Names: []string{"web"}}})
+	if !strings.Contains(hosts, "10.0.0.7 web web.proof.dink.test") {
+		t.Fatalf("hosts did not use the configured private domain: %q", hosts)
+	}
+	if strings.Contains(hosts, "proof.dink.test.") {
+		t.Fatalf("hosts retained a trailing dot in the configured private domain: %q", hosts)
+	}
+}
