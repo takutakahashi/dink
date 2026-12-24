@@ -36,7 +36,7 @@ func main() {
 	registryRuntimeSecret := flag.String("registry-runtime-secret", "", "name of an operator-created dockerconfigjson Secret used by kubelet to pull loaded or built images; for BuildKit builds dink also reads it in memory to verify the runtime tag, without mounting it into the builder")
 	registryAllowHTTP := flag.Bool("registry-allow-http", false, "TEST ONLY: permit plain HTTP to configured push/runtime registries; loopback and RFC1918 addresses are otherwise rejected because the registry client would silently use HTTP")
 	imageLoadMaxBytes := flag.Int64("image-load-max-bytes", 4<<30, "maximum Docker image archive size accepted by /images/load")
-	archiveMaxBytes := flag.Int64("container-archive-max-bytes", 1<<30, "maximum tar archive size accepted by the container archive/copy API")
+	archiveMaxBytes := flag.Int64("container-archive-max-bytes", 1<<30, "maximum compressed wire or decoded tar archive size accepted by the container archive/copy API")
 	metricsSource := flag.String("metrics-source", "", "optional container statistics source for docker stats; \"kubernetes\" reads CPU and memory from metrics.k8s.io")
 	var bindRoots stringList
 	flag.Var(&bindRoots, "bind-source-root", "daemon-authorized root for read-only Compose bind/config/secret sources; repeat for multiple roots; dink snapshots contents into Pod-scoped Kubernetes Secrets and never creates hostPath volumes")

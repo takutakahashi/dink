@@ -376,6 +376,28 @@ func TestContainerArchiveUploadRejectsCompressedArchiveOverDecodedLimit(t *testi
 	}
 }
 
+func TestContainerArchiveRejectsMalformedCompressedStreamBeforeExec(t *testing.T) {
+	engine, _, _ := newTestEngine(t, nil)
+	container := engine.testContainer(t, "container-archive-malformed-compressed", "archive-malformed-compressed", nil, "")
+	addArchiveTestPod(t, engine, container)
+	runtime := &archiveTestRuntime{}
+	engine.runtime = runtime
+	engine.routes()
+
+	// A gzip magic prefix with an invalid deflate stream must fail during
+	// bounded decoding, never reach tar validation or the container exec path.
+	body := append([]byte{0x1f, 0x8b, 0x08}, []byte("not a gzip stream")...)
+	request := httptest.NewRequest(http.MethodPut, "/containers/archive-malformed-compressed/archive?path=%2Fwork", bytes.NewReader(body))
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("malformed compressed archive status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if len(runtime.requests) != 0 {
+		t.Fatalf("runtime was invoked for a malformed compressed archive: %+v", runtime.requests)
+	}
+}
+
 func TestContainerArchiveRejectsUnsafeCompressedMembersBeforeExec(t *testing.T) {
 	archive := archiveTestBytes(t, tar.Header{Name: "../escape", Mode: 0o600, Size: 1}, "x")
 	for name, body := range map[string][]byte{

@@ -261,8 +261,11 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
 - Container archive/copy (`HEAD`, `GET`, and `PUT
   /containers/{id}/archive`) for running containers. dink streams tar through
   the owned Pod's workload container and never reads the daemon or node
-  filesystem. Uploads are bounded and fully tar-validated before execution;
-  absolute member paths, traversal, symlinks, hardlinks, devices, FIFOs, and
+  filesystem. Uploads accept identity tar bodies and gzip, bzip2, or xz
+  compressed bodies. The configured limit applies independently to the wire
+  body and the decoded tar stream; compressed input is decoded into a private
+  staging file and the resulting tar is fully validated before execution.
+  Absolute member paths, traversal, symlinks, hardlinks, devices, FIFOs, and
   unsafe path syntax are rejected. The container image must provide `tar` in
   `PATH`. Running-container copy, `path/.` directory contents, and copying into
   an existing local directory are live-verified and checked in. Docker emits

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Docker cp / container archive E2E for a running dink container.
 #
-# The scenario uses only the Docker CLI. dink streams the tar through the
-# owned Kubernetes Pod; it never reads the daemon or node filesystem.
+# The scenario uses the Docker CLI plus a small raw gzip upload through the
+# Engine API. dink streams the tar through the owned Kubernetes Pod; it never
+# reads the daemon or node filesystem.
 #
 # docker cp from a stopped container is intentionally unsupported: dink's
 # stop deletes the Pod and does not retain a writable filesystem snapshot.
@@ -19,6 +20,26 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/dink-e2e-archive.XXXXXX")"
 pass() { printf 'PASS  %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*" >&2; exit 1; }
 skip() { printf 'SKIP  %s\n' "$*"; }
+
+put_container_archive() {
+  local path="$1" body="$2"
+  case "$DOCKER_HOST" in
+    unix://*)
+      curl --silent --show-error --fail \
+        --unix-socket "${DOCKER_HOST#unix://}" \
+        -X PUT -H 'Content-Type: application/x-tar' --data-binary @"$body" \
+        "http://localhost/v1.53$path"
+      ;;
+    tcp://*)
+      curl --silent --show-error --fail \
+        -X PUT -H 'Content-Type: application/x-tar' --data-binary @"$body" \
+        "http://${DOCKER_HOST#tcp://}/v1.53$path"
+      ;;
+    *)
+      fail "unsupported DOCKER_HOST for raw archive compression check: $DOCKER_HOST"
+      ;;
+  esac
+}
 
 cleanup() {
   status=$?
@@ -85,6 +106,19 @@ docker cp "$CONTAINER:/work/nested dir/." "$TMP/existing destination" >/dev/null
 cmp -s "$UPLOAD" "$TMP/existing destination/uploaded file with spaces.txt" || fail "directory-contents copy into an existing local directory lost the file"
 [[ ! -e "$TMP/existing destination/nested dir" ]] || fail "directory-contents copy created the source directory below an existing destination"
 pass "docker cp of directory contents uses root-relative members and existing local destinations"
+
+# Exercise Docker's compressed archive-upload format through the raw Engine
+# API. The daemon must decode and validate the tar before invoking container tar.
+command -v gzip >/dev/null || fail "gzip is required for the compressed archive upload check"
+mkdir -p "$TMP/gzip source" "$TMP/gzip wire"
+printf 'gzip archive upload proof\n' >"$TMP/gzip source/gzip upload.txt"
+tar -C "$TMP/gzip source" -cf "$TMP/gzip wire/upload.tar" 'gzip upload.txt'
+gzip -c "$TMP/gzip wire/upload.tar" >"$TMP/gzip wire/upload.tar.gz"
+docker exec "$CONTAINER" mkdir -p /work/gzip-dir
+put_container_archive "/containers/$CONTAINER/archive?path=%2Fwork%2Fgzip-dir" "$TMP/gzip wire/upload.tar.gz" >/dev/null
+GZIP_CONTENT="$(docker exec "$CONTAINER" cat '/work/gzip-dir/gzip upload.txt')"
+[[ "$GZIP_CONTENT" == 'gzip archive upload proof' ]] || fail "gzip-compressed archive upload changed file content"
+pass "gzip-compressed archive upload is decoded, validated, and extracted"
 
 INITIAL="$(docker exec "$CONTAINER" cat "/work/nested dir/initial file.txt")"
 [[ "$INITIAL" == initial-content ]] || fail "pre-existing container file changed during archive operations"

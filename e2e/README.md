@@ -222,9 +222,12 @@ tar through the owned workload Pod; it never reads the daemon or node
 filesystem. It also checks directory-contents (`container:/dir/.`) extraction
 with root-relative members and copying into an existing local directory.
 
-The image must contain a `tar` executable. Upload archives are bounded and
-validated before execution; absolute paths, traversal, symlinks, hardlinks,
-devices, and FIFOs are rejected. `noOverwriteDirNonDir` and `copyUIDGID` are
+The image must contain a `tar` executable. Upload archives may be identity tar
+or gzip/bzip2/xz-compressed tar. Both the wire bytes and decoded tar bytes are
+bounded by `--container-archive-max-bytes`, and the decoded tar is validated
+before execution; absolute paths, traversal, symlinks, hardlinks, devices, and
+FIFOs are rejected. The scenario additionally sends a gzip-compressed archive
+through the raw v1.53 PUT route and verifies the extracted content. `noOverwriteDirNonDir` and `copyUIDGID` are
 accepted but not enforced. Copying from a stopped container is an explicit
 known gap because dink's stop deletes the Pod and retains no filesystem; the
 script verifies that this path fails explicitly. Basic running-container copy

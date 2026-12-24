@@ -204,9 +204,12 @@ after start are not observed.
 
 `docker cp` and the container archive API are supported for running containers.
 dink streams tar through the owned workload Pod and never reads the daemon or
-node filesystem. Uploads are bounded by `--container-archive-max-bytes` (default
-1 GiB), fully validated before extraction, and reject absolute paths, traversal,
-symlinks, hardlinks, devices, and FIFOs. The container image must include `tar`.
+node filesystem. Uploads accept an identity tar stream and gzip, bzip2, or xz
+wrappers. Both the wire body and the decoded tar are bounded by
+`--container-archive-max-bytes` (default 1 GiB); compressed input is decoded to
+a private staging file, fully validated before extraction, and then replayed as
+plain tar. Archives reject absolute paths, traversal, symlinks, hardlinks,
+devices, and FIFOs. The container image must include `tar`.
 Stopped-container copy is not supported because stop deletes the Pod and keeps
 no filesystem snapshot; `noOverwriteDirNonDir` and `copyUIDGID` are accepted but
 not enforced.

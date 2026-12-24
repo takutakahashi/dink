@@ -8,6 +8,7 @@ require (
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/moby/buildkit v0.26.1
 	github.com/opencontainers/go-digest v1.0.0
+	github.com/ulikunitz/xz v0.5.18
 	golang.org/x/crypto v0.42.0
 	golang.org/x/net v0.44.0
 	google.golang.org/grpc v1.76.0
@@ -56,7 +57,6 @@ require (
 	github.com/sirupsen/logrus v1.9.3 // indirect
 	github.com/spf13/pflag v1.0.6 // indirect
 	github.com/tonistiigi/fsutil v0.0.0-20250605211040-586307ad452f // indirect
-	github.com/ulikunitz/xz v0.5.18 // indirect
 	github.com/vbatts/tar-split v0.12.2 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect

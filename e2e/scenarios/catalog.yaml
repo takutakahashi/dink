@@ -61,7 +61,7 @@ scenarios:
     timeout_seconds: 300
     prerequisites:
       dink: running daemon
-      client: docker CLI
+      client: docker CLI, curl, gzip, tar
       image: image with a tar executable in PATH (default busybox:1.37)
       kubernetes: none from the harness (the daemon already has credentials)
       env:
@@ -72,6 +72,7 @@ scenarios:
       - uploaded content and mode are preserved exactly
       - docker cp download preserves content and mode
       - docker cp to stdout returns a valid tar archive with the expected member
+      - raw v1.53 gzip-compressed archive upload is decoded and extracted
       - archive operations leave unrelated container files unchanged
       - docker export streams a rootfs file while omitting live pseudo-filesystems and named-volume data
       - stopped-container copy fails explicitly because no retained filesystem exists
