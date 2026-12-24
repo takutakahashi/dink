@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -195,5 +196,26 @@ func TestContainerExportReportsMissingTarBeforeHeaders(t *testing.T) {
 	engine.ServeHTTP(response, request)
 	if response.Code != http.StatusInternalServerError {
 		t.Fatalf("missing tar export status = %d, want 500; body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestContainerExportClassifiesTarStartErrorBeforeHeaders(t *testing.T) {
+	engine, _, _ := newTestEngine(t, nil)
+	container := engine.testContainer(t, "container-export-tar-start", "export-tar-start", nil, "")
+	addArchiveTestPod(t, engine, container)
+	engine.runtime = &archiveTestRuntime{
+		exitCode: -1,
+		err:      errors.New(`exec stream: failed to start exec: exec: "tar": executable file not found in $PATH`),
+	}
+	engine.routes()
+
+	request := httptest.NewRequest(http.MethodGet, "/containers/export-tar-start/export", nil)
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("tar start error export status = %d, want 500; body = %s", response.Code, response.Body.String())
+	}
+	if body := response.Body.String(); !strings.Contains(body, "requires a tar executable") {
+		t.Fatalf("tar start error export body = %q, want an explicit missing-tar message", body)
 	}
 }

@@ -376,6 +376,35 @@ func archiveReadFailure(code int, stderr string) error {
 	return fail(400, "container archive tar command failed: %s", message)
 }
 
+// archiveExecFailure classifies a remote-exec failure before falling back to
+// its numeric exit code. Kubernetes reports a missing executable as a command
+// start error with code -1 rather than a shell exit status, so treating every
+// non-zero code as a tar failure would label a missing tar binary as a 400.
+func archiveExecFailure(result archiveExecResult, fallback error) error {
+	if result.err != nil {
+		if errors.Is(result.err, context.Canceled) || errors.Is(result.err, context.DeadlineExceeded) {
+			return fallback
+		}
+		message := strings.TrimSpace(result.err.Error())
+		lower := strings.ToLower(message)
+		if strings.Contains(lower, "executable file not found") || strings.Contains(lower, "not found in $path") ||
+			(strings.Contains(lower, "tar") && strings.Contains(lower, "no such file or directory")) {
+			return fail(500, "container archive requires a tar executable in the container image PATH")
+		}
+		if len(message) > 2000 {
+			message = message[:2000] + "..."
+		}
+		if message == "" {
+			return fail(500, "container archive tar command could not start")
+		}
+		return fail(500, "container archive tar command could not start: %s", message)
+	}
+	if result.code != 0 {
+		return archiveReadFailure(result.code, result.stderr)
+	}
+	return fallback
+}
+
 // readArchiveStat consumes only the prefix needed to learn the requested
 // entry's stat. The returned prefix is the exact bytes that must be forwarded
 // in a GET response, including any PAX/GNU extension records that precede the
@@ -466,10 +495,7 @@ func (e *Engine) containerArchiveStat(w http.ResponseWriter, r *http.Request) er
 	_ = reader.Close()
 	execResult := <-result
 	if readErr != nil {
-		if execResult.code != 0 {
-			return archiveReadFailure(execResult.code, execResult.stderr)
-		}
-		return readErr
+		return archiveExecFailure(execResult, readErr)
 	}
 	if err := setArchiveStatHeader(w, stat); err != nil {
 		return err
@@ -506,10 +532,7 @@ func (e *Engine) containerArchiveGet(w http.ResponseWriter, r *http.Request) err
 		cancel()
 		_ = reader.Close()
 		execResult := <-result
-		if execResult.code != 0 {
-			return archiveReadFailure(execResult.code, execResult.stderr)
-		}
-		return readErr
+		return archiveExecFailure(execResult, readErr)
 	}
 	if err := setArchiveStatHeader(w, stat); err != nil {
 		cancel()
@@ -532,11 +555,11 @@ func (e *Engine) containerArchiveGet(w http.ResponseWriter, r *http.Request) err
 	if copyErr != nil {
 		return nil
 	}
-	if execResult.code != 0 {
+	if failure := archiveExecFailure(execResult, nil); failure != nil {
 		// Headers and part of the archive may already have been sent. The
 		// connection is closed by the server after this handler returns, which is
 		// the only honest signal available once a response has started.
-		e.logf("container archive %s:%s failed after streaming began: %v", c.Name, clean, archiveReadFailure(execResult.code, execResult.stderr))
+		e.logf("container archive %s:%s failed after streaming began: %v", c.Name, clean, failure)
 	}
 	return nil
 }

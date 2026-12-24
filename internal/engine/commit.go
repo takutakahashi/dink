@@ -80,19 +80,10 @@ func (e *Engine) commitContainer(w http.ResponseWriter, r *http.Request) error {
 		if errors.As(importErr, &tooLarge) {
 			return fail(413, "committed container filesystem exceeds the configured %d byte image limit", limit)
 		}
-		if execResult.err != nil {
-			return execResult.err
-		}
-		if execResult.code != 0 {
-			return archiveReadFailure(execResult.code, execResult.stderr)
-		}
-		return importErr
+		return archiveExecFailure(execResult, importErr)
 	}
-	if execResult.err != nil {
-		return execResult.err
-	}
-	if execResult.code != 0 {
-		return archiveReadFailure(execResult.code, execResult.stderr)
+	if err := archiveExecFailure(execResult, nil); err != nil {
+		return err
 	}
 	if e.cfg.RegistryRuntimeSecret != "" {
 		image.PullSecret = e.cfg.RegistryRuntimeSecret

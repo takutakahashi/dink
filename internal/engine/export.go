@@ -130,10 +130,7 @@ func (e *Engine) exportContainer(w http.ResponseWriter, r *http.Request) error {
 		cancel()
 		_ = reader.Close()
 		execResult := <-result
-		if execResult.code != 0 {
-			return archiveReadFailure(execResult.code, execResult.stderr)
-		}
-		return readErr
+		return archiveExecFailure(execResult, readErr)
 	}
 	w.Header().Set("Content-Type", "application/x-tar")
 	w.WriteHeader(http.StatusOK)
@@ -150,10 +147,10 @@ func (e *Engine) exportContainer(w http.ResponseWriter, r *http.Request) error {
 	if copyErr != nil {
 		return nil
 	}
-	if execResult.code != 0 {
+	if failure := archiveExecFailure(execResult, nil); failure != nil {
 		// The response body has already started. Closing the connection is the
 		// only honest signal available; do not append an error to the tar stream.
-		e.logf("container export %s failed after streaming began: %v", c.Name, archiveReadFailure(execResult.code, execResult.stderr))
+		e.logf("container export %s failed after streaming began: %v", c.Name, failure)
 	}
 	return nil
 }

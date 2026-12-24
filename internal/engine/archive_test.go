@@ -27,6 +27,7 @@ import (
 type archiveTestRuntime struct {
 	output   []byte
 	exitCode int
+	err      error
 	stderr   string
 	execFunc func(ExecRequest) (int, error)
 	requests []ExecRequest
@@ -71,7 +72,7 @@ func (r *archiveTestRuntime) Exec(ctx context.Context, request ExecRequest) (int
 			offset = end
 		}
 	}
-	return r.exitCode, nil
+	return r.exitCode, r.err
 }
 
 func archiveTestPod(t *testing.T, engine *Engine, container ContainerRecord) *core.Pod {
