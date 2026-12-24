@@ -94,6 +94,29 @@ scenarios:
       explicit-root `copyUIDGID`; this scenario does not exercise those flags,
       and non-root or name-based ownership resolution remain pending.
 
+  - name: container-kill-signal
+    entrypoint: e2e/kill-signal.sh
+    timeout_seconds: 180
+    prerequisites:
+      dink: running daemon
+      client: docker CLI, curl, tar
+      image: image with a kill executable in PATH (default busybox:1.37)
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+    covers:
+      - docker kill -s TERM reaches PID 1 and its trap exit status is retained
+      - killing an already-stopped container returns 409
+      - an unknown signal name returns 400
+      - default SIGKILL reports exit 137
+    cleanup:
+      - removes only the scenario container and local temporary directory
+    note: >-
+      Implemented; live k3s verification is pending. Non-SIGKILL signals are
+      delivered by executing kill -<number> 1 inside the owned workload
+      container, so scratch images without a kill executable fail explicitly.
+
   - name: alias-isolation
     entrypoint: e2e/alias-isolation.sh
     timeout_seconds: 900

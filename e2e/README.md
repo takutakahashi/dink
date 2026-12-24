@@ -245,6 +245,21 @@ filesystem; the script verifies that this path fails explicitly. The full
 scenario, including directory contents, existing local destinations, gzip
 upload, and export exclusions, is live-verified.
 
+## Container kill signals
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+./e2e/kill-signal.sh
+```
+
+The scenario runs a shell that traps `SIGTERM` and exits `7`, sends
+`docker kill -s TERM`, and checks that the trap exit status survives through
+`docker wait` and inspect. It also verifies that killing an already-stopped
+container returns `409`, that an unknown signal name returns `400`, and that
+the default `SIGKILL` path reports `137`. Non-SIGKILL signals are delivered by
+executing `kill -<number> 1` in the owned workload container, so the image must
+provide `kill`; this scenario is implemented but not yet live-verified.
+
 ## Operator-mapped writable PVC binds
 
 Plain writable host binds are rejected. To exercise the explicit operator
