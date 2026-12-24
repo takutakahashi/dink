@@ -754,3 +754,33 @@ scenarios:
       bounded timeout. The final retry patch completed live on k3s with exit 0,
       retrying only the transient cold-start 503 and still returning 409 for a
       stopped container.
+
+  - name: docker-events
+    entrypoint: e2e/events.sh
+    timeout_seconds: 180
+    prerequisites:
+      dink: running daemon
+      client: docker CLI, curl, jq
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+        DINK_E2E_EVENT_IMAGE_FILTER: >-
+          optional, default busybox; the familiar repository name used to test
+          the image filter (strip the tag used by DINK_E2E_IMAGE)
+    covers:
+      - exec lifecycle surfaces as container events with exec_create, exec_start, and exec_die actions
+      - all three exec events share one execID and exec_die carries exitCode 0
+      - container events include labels, image, and name attributes
+      - event=start is exact and does not match exec_start
+      - label and short image filters match container events
+      - unknown filter keys are ignored
+      - since/until replays buffered events with filters and delivers each event once
+      - since after until returns 400
+    cleanup:
+      - force-removes the container record created by the scenario
+    note: >-
+      The filter/exec-action shape was live-probed by the supervisor on
+      6f0a4d8, which also found that --since returned no past events. The
+      bounded replay and the checked-in scenario were added afterwards and are
+      pending the next supervisor live run.

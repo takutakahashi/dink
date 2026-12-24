@@ -123,6 +123,7 @@ type Engine struct {
 	publishers       map[string][]Publisher
 	eventMu          sync.Mutex
 	events           map[chan Event]struct{}
+	eventHistory     []Event
 	exitMu           sync.Mutex
 	exitHistory      []exitRetention
 	attachMu         sync.Mutex

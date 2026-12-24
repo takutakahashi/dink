@@ -233,7 +233,11 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   matches the ID/name and tag-stripped variants, and repeated `label` filters
   must all match. Container events carry the container labels, and exec
   lifecycle events use Docker's `exec_create: <cmd>`, `exec_start: <cmd>`, and
-  `exec_die` actions.
+  `exec_die` actions. The daemon retains the last 256 events (like Docker's
+  event ring) so `--since`/`--until` replays buffered events before switching
+  to the live stream; the snapshot and subscription are taken under one lock,
+  so a racing event is neither duplicated nor dropped, and `since` after
+  `until` returns 400.
 - Detached exec stdout/stderr frame capture (attached and non-interactive exec
   are live-verified).
 - `docker logs --follow`, `--since`, `--until`, `--tail`, `--timestamps`

@@ -28,6 +28,10 @@ const (
 
 	multiplexedStream = "application/vnd.docker.multiplexed-stream"
 	rawStream         = "application/vnd.docker.raw-stream"
+
+	// eventHistoryLimit mirrors the Docker daemon's 256-entry event retention
+	// ring used to replay docker events --since/--until.
+	eventHistoryLimit = 256
 )
 
 // validAlias restricts network aliases to DNS labels. Allowing dots or
@@ -50,6 +54,12 @@ func (e *Engine) emit(kind, action, id string, attributes map[string]string) {
 	}
 	e.eventMu.Lock()
 	defer e.eventMu.Unlock()
+	if len(e.eventHistory) == eventHistoryLimit {
+		copy(e.eventHistory, e.eventHistory[1:])
+		e.eventHistory[eventHistoryLimit-1] = event
+	} else {
+		e.eventHistory = append(e.eventHistory, event)
+	}
 	for subscriber := range e.events {
 		select {
 		case subscriber <- event:
@@ -88,6 +98,21 @@ func (e *Engine) subscribeEvents() chan Event {
 	return subscriber
 }
 
+// subscribeEventsWithHistory atomically snapshots the retained event ring and
+// registers a live subscriber. Taking both under eventMu guarantees that every
+// event is either in the snapshot or delivered on the channel, never both, so a
+// --since replay cannot duplicate or skip an event that races with the
+// subscribe.
+func (e *Engine) subscribeEventsWithHistory() ([]Event, chan Event) {
+	subscriber := make(chan Event, 128)
+	e.eventMu.Lock()
+	history := make([]Event, len(e.eventHistory))
+	copy(history, e.eventHistory)
+	e.events[subscriber] = struct{}{}
+	e.eventMu.Unlock()
+	return history, subscriber
+}
+
 func (e *Engine) unsubscribeEvents(subscriber chan Event) {
 	e.eventMu.Lock()
 	delete(e.events, subscriber)
@@ -99,18 +124,58 @@ func (e *Engine) eventsHandler(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	until := time.Time{}
-	if value := r.URL.Query().Get("until"); value != "" {
+	query := r.URL.Query()
+	var since time.Time
+	if value := query.Get("since"); value != "" {
+		since, err = parseDockerTime(value)
+		if err != nil {
+			return fail(400, "invalid since timestamp")
+		}
+	}
+	var until time.Time
+	if value := query.Get("until"); value != "" {
 		until, err = parseDockerTime(value)
 		if err != nil {
 			return fail(400, "invalid until timestamp")
 		}
 	}
-	subscriber := e.subscribeEvents()
+	if !until.IsZero() && until.Before(since) {
+		return fail(400, "`since` time (%s) cannot be after `until` time (%s)", query.Get("since"), query.Get("until"))
+	}
+	now := time.Now()
+	onlyPastEvents := !until.IsZero() && until.Before(now)
+
+	// Replay retained events for --since/--until and then hand off to the live
+	// subscription. Docker only replays the buffer when a time bound is given.
+	history, subscriber := e.subscribeEventsWithHistory()
 	defer e.unsubscribeEvents(subscriber)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	controller := http.NewResponseController(w)
+	_ = controller.Flush()
+	encoder := json.NewEncoder(w)
+	if !since.IsZero() || !until.IsZero() {
+		sinceNano := since.UnixNano()
+		untilNano := until.UnixNano()
+		for _, event := range history {
+			if !since.IsZero() && event.TimeNano < sinceNano {
+				continue
+			}
+			if !until.IsZero() && event.TimeNano > untilNano {
+				continue
+			}
+			if !matchEvent(event, filters) {
+				continue
+			}
+			if err := encoder.Encode(event); err != nil {
+				return nil
+			}
+		}
+		_ = controller.Flush()
+	}
+	if onlyPastEvents {
+		return nil
+	}
 	var deadline <-chan time.Time
 	if !until.IsZero() {
 		timer := time.NewTimer(time.Until(until))
@@ -127,7 +192,10 @@ func (e *Engine) eventsHandler(w http.ResponseWriter, r *http.Request) error {
 			if !matchEvent(event, filters) {
 				continue
 			}
-			if err := json.NewEncoder(w).Encode(event); err != nil {
+			if !until.IsZero() && event.TimeNano > until.UnixNano() {
+				continue
+			}
+			if err := encoder.Encode(event); err != nil {
 				return nil
 			}
 			_ = controller.Flush()
