@@ -721,6 +721,21 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   limit; inspect reports the desired `HostConfig`, while Pod
   `PodResizePending`/`PodResizeInProgress` conditions report actual progress.
   The daemon Role needs `update` on `pods/resize` only for this route.
+- `docker create` applies only `HostConfig.NanoCpus` and `HostConfig.Memory`.
+  Every other recognized Docker resource knob is rejected atomically with 501
+  naming each field instead of being silently ignored: `CpuShares`,
+  `CpuQuota`, `CpuPeriod`, `CpuRealtimePeriod`, `CpuRealtimeRuntime`,
+  `CpuCount`, `CpuPercent`, `CpusetCpus`, `CpusetMems`, `CgroupParent`,
+  `MemoryReservation`, `MemorySwap`, `MemorySwappiness` other than Docker's
+  unset sentinel `-1`, `KernelMemory`, `KernelMemoryTCP`, a positive
+  `PidsLimit`, `BlkioWeight`, `BlkioWeightDevice`, the four
+  `BlkioDevice{Read,Write}{Bps,IOps}` rates, and
+  `IOMaximumIOps`/`IOMaximumBandwidth`. Zero, empty, and omitted values remain
+  accepted. Docker CLI always sends `PidsLimit=&0`, `MemorySwap=0`, and
+  `MemorySwappiness=&-1`; zero or negative `PidsLimit` means unlimited and
+  `-1` swappiness means unset. This keeps Compose and CLI resource
+  configuration honest without claiming to enforce a cgroup or host-level
+  limit that Kubernetes cannot represent through dink's Pod model.
 - `docker checkpoint`, Swarm operations, plugin lifecycle operations, and
   volume drivers are not implemented.
   Listing/inspecting the (always empty) plugin set and inactive Swarm reads are

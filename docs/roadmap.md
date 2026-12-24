@@ -86,6 +86,13 @@ The following Docker Engine API families remain incomplete or unsupported:
   those resources. Kubelet may defer a memory limit decrease while usage is
   above the target; the requested spec remains recorded and the Pod resize
   conditions report the actual progress.
+  The same honesty applies at create: only `NanoCpus` and `Memory` are applied,
+  and every other recognized resource field is rejected atomically with 501
+  naming all fields rather than being silently ignored, including the CFS,
+  cpuset, cgroup-parent, swappiness, kernel-memory, blkio-device, and
+  Windows-only count/percent/IO fields. Zero, empty, and omitted values remain
+  accepted, including Docker CLI's `PidsLimit=&0`, `MemorySwap=0`, and
+  `MemorySwappiness=&-1` defaults.
 - `docker diff` (`GET /containers/{id}/changes`) is implemented for running
   containers without a runtime-specific writable-layer API. dink reconstructs
   the base tree from the image's immutable registry manifest digest and

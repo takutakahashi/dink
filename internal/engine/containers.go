@@ -285,6 +285,9 @@ func imageCommand(image ImageRecord, cfg *ContainerConfig) ([]string, []string, 
 
 func (e *Engine) validateContainerConfig(ctx context.Context, cfg *ContainerConfig) error {
 	h := cfg.HostConfig
+	if _, err := containerResourcesFromHostConfig(h); err != nil {
+		return err
+	}
 	if h.Privileged {
 		return fail(400, "privileged containers are not supported")
 	}

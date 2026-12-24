@@ -110,6 +110,26 @@ checks still run; the Pod UID, spec resources, QoS class, and kubelet-reported
 applied resources are inspected only in kubectl mode. The scenario never
 creates or deletes the namespace and removes only its own containers.
 
+## Container create resource fields
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+./e2e/create-resources.sh
+```
+
+dink applies only `HostConfig.NanoCpus` and `HostConfig.Memory` at create.
+Docker resource knobs that cannot be mapped safely to Kubernetes are rejected
+atomically with `501` naming every field rather than silently ignored. That
+covers CPU shares, CFS quota/period and realtime fields, CPU count/percent,
+cpusets, cgroup parent, memory reservation/swap/swappiness/kernel memory, PIDs
+limits, block-I/O weights and per-device rates, and Windows-only I/O maximums.
+Zero, empty, and omitted values remain accepted, as do Docker CLI's default
+sentinels `PidsLimit=&0`, `MemorySwap=0`, and `MemorySwappiness=&-1` (a zero or
+negative PIDs limit means unlimited and `-1` swappiness means unset). The
+scenario proves a supported create still runs, both CLI and raw-API rejection
+paths name each field, a combined request returns one atomic error, and a
+rejected create leaves no container record.
+
 ## Container list ordering and filters
 
 ```bash

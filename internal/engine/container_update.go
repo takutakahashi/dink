@@ -134,6 +134,9 @@ func normalizeContainerResources(cpuNano, memory int64) (containerResourceUpdate
 }
 
 func containerResourcesFromHostConfig(h HostConfig) (core.ResourceRequirements, error) {
+	if fields := unsupportedCreateResourceFields(h); len(fields) != 0 {
+		return core.ResourceRequirements{}, fail(501, "container resource fields are not supported by dink: %s; only NanoCpus and Memory can be applied", strings.Join(fields, ", "))
+	}
 	update, err := normalizeContainerResources(h.NanoCPUs, h.Memory)
 	if err != nil {
 		return core.ResourceRequirements{}, err
@@ -141,6 +144,47 @@ func containerResourcesFromHostConfig(h HostConfig) (core.ResourceRequirements, 
 	resources := core.ResourceRequirements{}
 	applyContainerResourceUpdate(&resources, update)
 	return resources, nil
+}
+
+// unsupportedCreateResourceFields names Docker resource knobs that have no
+// safe Kubernetes mapping in dink. They must be rejected rather than silently
+// ignored, matching the in-place update behavior. Zero, empty, and nil values
+// mean the caller did not request the field; Docker CLI always sends
+// PidsLimit=&0, MemorySwap=0, and MemorySwappiness=&-1 as defaults, where a
+// zero or negative PidsLimit means unlimited and -1 swappiness means unset.
+func unsupportedCreateResourceFields(h HostConfig) []string {
+	var fields []string
+	add := func(set bool, name string) {
+		if set {
+			fields = append(fields, name)
+		}
+	}
+	add(h.MemoryReservation != 0, "MemoryReservation")
+	add(h.MemorySwap != 0, "MemorySwap")
+	add(h.MemorySwappiness != nil && *h.MemorySwappiness != -1, "MemorySwappiness")
+	add(h.KernelMemory != 0, "KernelMemory")
+	add(h.KernelMemoryTCP != 0, "KernelMemoryTCP")
+	add(h.CpuShares != 0, "CpuShares")
+	add(h.CpuQuota != 0, "CpuQuota")
+	add(h.CpuPeriod != 0, "CpuPeriod")
+	add(h.CpuRealtimePeriod != 0, "CpuRealtimePeriod")
+	add(h.CpuRealtimeRuntime != 0, "CpuRealtimeRuntime")
+	add(h.CpuCount != 0, "CpuCount")
+	add(h.CpuPercent != 0, "CpuPercent")
+	add(h.CpusetCpus != "", "CpusetCpus")
+	add(h.CpusetMems != "", "CpusetMems")
+	add(h.CgroupParent != "", "CgroupParent")
+	add(h.PidsLimit != nil && *h.PidsLimit > 0, "PidsLimit")
+	add(h.BlkioWeight != 0, "BlkioWeight")
+	add(len(h.BlkioWeightDevice) != 0, "BlkioWeightDevice")
+	add(len(h.BlkioDeviceReadBps) != 0, "BlkioDeviceReadBps")
+	add(len(h.BlkioDeviceWriteBps) != 0, "BlkioDeviceWriteBps")
+	add(len(h.BlkioDeviceReadIOps) != 0, "BlkioDeviceReadIOps")
+	add(len(h.BlkioDeviceWriteIOps) != 0, "BlkioDeviceWriteIOps")
+	add(h.IOMaximumIOps != 0, "IOMaximumIOps")
+	add(h.IOMaximumBandwidth != 0, "IOMaximumBandwidth")
+	sort.Strings(fields)
+	return fields
 }
 
 func applyContainerResourceUpdate(resources *core.ResourceRequirements, update containerResourceUpdate) {

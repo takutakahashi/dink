@@ -135,6 +135,42 @@ scenarios:
       members, and the stopped raw commit returned 501. docker pause is not
       supported for a PID-1 workload, so the client must pass --no-pause.
 
+  - name: container-create-resources
+    entrypoint: e2e/create-resources.sh
+    timeout_seconds: 240
+    prerequisites:
+      dink: running daemon
+      client: docker CLI, curl, jq
+      image: image with true in PATH (default busybox:1.37)
+      kubernetes: none from the harness (the daemon already has credentials)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+    covers:
+      - supported NanoCpus and Memory create succeeds and runs with exit 0
+      - Docker default sentinels (PidsLimit 0, MemorySwap 0, MemorySwappiness -1, empty blkio arrays) are accepted
+      - explicit zero and negative PidsLimit values are accepted as unlimited
+      - >-
+        CpuShares, MemoryReservation, MemorySwap, MemorySwappiness,
+        CpuQuota, CpuPeriod, CpuRealtimePeriod, CpuRealtimeRuntime,
+        CpuCount, CpuPercent, CpusetCpus, CpusetMems, CgroupParent,
+        KernelMemory, KernelMemoryTCP, positive PidsLimit, BlkioWeight,
+        BlkioWeightDevice, BlkioDeviceReadBps, BlkioDeviceWriteBps,
+        BlkioDeviceReadIOps, BlkioDeviceWriteIOps, IOMaximumIOps, and
+        IOMaximumBandwidth each return 501 naming the field
+      - a combined request rejects atomically with one 501 naming every unsupported field
+      - rejected creates leave no container record and do not reserve the name
+    cleanup:
+      - removes only the scenario containers and local temporary directory
+    note: >-
+      dink has no safe Kubernetes mapping for these Docker resource knobs, so
+      it names and rejects them at create instead of silently ignoring the
+      requested configuration. Zero and omitted values remain accepted; Docker
+      CLI always sends a PidsLimit pointer with zero or negative meaning unlimited. This
+      mirrors the in-place update behavior, where only NanoCpus and Memory are
+      supported and every other field is rejected atomically. Implemented;
+      live k3s verification is pending.
+
   - name: container-diff
     entrypoint: e2e/diff.sh
     timeout_seconds: 300
