@@ -26,7 +26,11 @@ var diskUsageKinds = []string{"container", "image", "volume", "build-cache"}
 func (e *Engine) systemDF(w http.ResponseWriter, r *http.Request) error {
 	query := r.URL.Query()
 	wanted := map[string]bool{}
-	if requested := query["type"]; len(requested) > 0 {
+	// The reference daemon reads the repeatable "type" form key, but the
+	// generated Engine API docs render array parameters as "type[]", so accept
+	// both spellings. Repeated values from either key are combined.
+	requested := append(append([]string{}, query["type"]...), query["type[]"]...)
+	if len(requested) > 0 {
 		for _, kind := range requested {
 			switch kind {
 			case "container", "image", "volume", "build-cache":

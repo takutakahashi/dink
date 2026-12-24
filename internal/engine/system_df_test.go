@@ -133,8 +133,21 @@ func TestSystemDFHonorsTypeAndVerbose(t *testing.T) {
 		t.Fatalf("build-cache query = %#v, want only an empty BuildCacheUsage", body)
 	}
 
+	// The generated Engine API docs spell the repeatable parameter "type[]".
+	body = queryDiskUsage(t, engine, "/system/df?type[]=image&type[]=volume&verbose=true")
+	if body.ContainerUsage != nil || body.BuildCacheUsage != nil {
+		t.Fatalf("type[] query returned unexpected objects: %#v", body)
+	}
+	if body.ImageUsage == nil || body.VolumeUsage == nil {
+		t.Fatalf("type[] query omitted requested objects: %#v", body)
+	}
+
 	err := engine.systemDF(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/system/df?type=bogus", nil))
 	if err == nil || statusOf(err) != http.StatusBadRequest {
 		t.Fatalf("unknown type error = %v, want 400", err)
+	}
+	err = engine.systemDF(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/system/df?type[]=bogus", nil))
+	if err == nil || statusOf(err) != http.StatusBadRequest {
+		t.Fatalf("unknown type[] error = %v, want 400", err)
 	}
 }

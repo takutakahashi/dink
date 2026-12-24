@@ -571,7 +571,9 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   anonymous or token-only logins) return 400, so `docker login` is honest
   rather than a blanket success. `GET /system/df` emits the API v1.53 usage
   shape (`ImageUsage`, `ContainerUsage`, `VolumeUsage`, `BuildCacheUsage`)
-  and honors the repeatable `type[]` filter and `verbose` item listing.
+  and honors the repeatable `type` filter (also accepted as `type[]`, the
+  spelling the generated API docs use for array parameters) and the
+  `verbose` item listing.
   Because dink caches no local image or writable container layers, those
   sizes are reported as zero; volume bytes use Docker's unknown-size sentinel
   (`UsageData.Size=-1`) and a reference count, and `BuildCacheUsage` is always
