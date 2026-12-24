@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -15,10 +16,56 @@ type fakeImageBackend struct {
 	record ImageRecord
 	loaded []ImageRecord
 	body   []byte
+	pulled *[]string
 }
 
-func (f fakeImageBackend) Pull(context.Context, string, *RegistryAuth, Platform) (ImageRecord, error) {
+func (f fakeImageBackend) Pull(_ context.Context, reference string, _ *RegistryAuth, _ Platform) (ImageRecord, error) {
+	if f.pulled != nil {
+		*f.pulled = append(*f.pulled, reference)
+	}
 	return f.record, nil
+}
+
+func TestPullImageJoinsDigestTagWithAt(t *testing.T) {
+	engine, _, _ := newTestEngine(t, nil)
+	var pulled []string
+	engine.images = fakeImageBackend{
+		record: ImageRecord{ID: "sha256:" + strings.Repeat("a", 64), Ref: "docker.io/library/busybox:1.37"},
+		pulled: &pulled,
+	}
+	digest := "sha256:" + strings.Repeat("b", 64)
+	cases := []struct {
+		name      string
+		fromImage string
+		tag       string
+		want      string
+	}{
+		{"named tag", "busybox", "1.37", "busybox:1.37"},
+		{"named digest", "registry.test/dink/repo", digest, "registry.test/dink/repo@" + digest},
+		{"registry port with digest", "registry.test:5000/dink/nested/repo", digest, "registry.test:5000/dink/nested/repo@" + digest},
+		{"embedded digest", "registry.test/dink/repo@" + digest, "", "registry.test/dink/repo@" + digest},
+		{"no tag", "busybox", "", "busybox"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target := "/images/create?fromImage=" + url.QueryEscape(tc.fromImage)
+			if tc.tag != "" {
+				target += "&tag=" + url.QueryEscape(tc.tag)
+			}
+			request := httptest.NewRequest("POST", target, strings.NewReader(""))
+			response := httptest.NewRecorder()
+			if err := engine.pullImage(response, request); err != nil {
+				t.Fatalf("pull failed: %v", err)
+			}
+			if len(pulled) == 0 {
+				t.Fatal("backend Pull was not called")
+			}
+			got := pulled[len(pulled)-1]
+			if got != tc.want {
+				t.Fatalf("pull reference = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 func (f fakeImageBackend) Load(_ context.Context, archive io.Reader) ([]ImageRecord, error) {

@@ -232,10 +232,17 @@ func (e *Engine) pullImage(w http.ResponseWriter, r *http.Request) error {
 		return fail(400, "fromImage is required")
 	}
 	if tag := r.URL.Query().Get("tag"); tag != "" && !strings.Contains(reference, "@") {
-		lastSlash := strings.LastIndex(reference, "/")
-		lastColon := strings.LastIndex(reference, ":")
-		if lastColon <= lastSlash {
-			reference += ":" + tag
+		// Docker sends an explicit digest as fromImage=<repository>&tag=sha256:<hex>
+		// rather than embedding it in fromImage. Tags cannot contain a colon, so a
+		// colon here means the value is a digest and must be joined with "@".
+		if strings.Contains(tag, ":") {
+			reference += "@" + tag
+		} else {
+			lastSlash := strings.LastIndex(reference, "/")
+			lastColon := strings.LastIndex(reference, ":")
+			if lastColon <= lastSlash {
+				reference += ":" + tag
+			}
 		}
 	}
 	auth, err := registryAuthFromHeader(r.Header.Get("X-Registry-Auth"))

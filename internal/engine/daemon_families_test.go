@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -52,5 +53,22 @@ func TestPluginListIsEmptyAndInspectIsNotFound(t *testing.T) {
 	engine.ServeHTTP(inspect, httptest.NewRequest(http.MethodGet, "/plugins/example/plugin/json", nil))
 	if inspect.Code != http.StatusNotFound {
 		t.Fatalf("plugin inspect returned %d, want 404", inspect.Code)
+	}
+}
+
+func TestVolumeUpdateReportsInactiveSwarm(t *testing.T) {
+	engine, _, _ := newTestEngine(t, nil)
+	engine.routes()
+	for _, name := range []string{"data", "missing"} {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPut, "/v1.53/volumes/"+name+"?version=1", strings.NewReader(`{"Spec":{}}`))
+		request.Header.Set("Content-Type", "application/json")
+		engine.ServeHTTP(response, request)
+		if response.Code != http.StatusServiceUnavailable {
+			t.Fatalf("volume update %s returned %d, want 503: %s", name, response.Code, response.Body.String())
+		}
+		if !strings.Contains(response.Body.String(), "swarm is unavailable") {
+			t.Fatalf("volume update %s did not explain the inactive swarm: %s", name, response.Body.String())
+		}
 	}
 }

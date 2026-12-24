@@ -284,6 +284,13 @@ func (e *Engine) volumeRoutes() {
 	e.handle("POST /volumes/create", true, e.createVolume)
 	e.handle("GET /volumes", false, e.listVolumes)
 	e.handle("GET /volumes/{name}", false, e.inspectVolume)
+	e.handle("PUT /volumes/{name}", true, func(w http.ResponseWriter, r *http.Request) error {
+		// Docker's volume update only applies to Swarm cluster volumes and
+		// checks the cluster role before the volume name. dink has no Swarm
+		// backend, so report the same unavailable state instead of the generic
+		// unsupported-endpoint response.
+		return fail(503, "volume update only valid for cluster volumes, but swarm is unavailable")
+	})
 	e.handle("DELETE /volumes/{name}", true, e.deleteVolume)
 	e.handle("POST /volumes/prune", true, e.pruneVolumes)
 }
