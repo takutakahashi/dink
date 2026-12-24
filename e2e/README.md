@@ -76,6 +76,36 @@ expected to be zero because Kubernetes metrics do not provide them. The
 scenario is live-verified on k3s against a cluster that serves PodMetrics,
 including the bounded cold-start retry and the stopped-container 409.
 
+## Container in-place resource update
+
+Requires a cluster with the `pods/resize` subresource and in-place Pod vertical
+scaling enabled. The daemon Role needs `update` on `pods/resize`. dink uses the
+Kubernetes resize subresource and does not delete or recreate a running Pod.
+
+```bash
+export DOCKER_HOST=unix:///tmp/dink.sock
+export DINK_E2E_KUBECTL=1
+export KUBECONFIG=...
+export DINK_E2E_NAMESPACE=dink-dev
+./e2e/update.sh
+```
+
+The scenario starts a Guaranteed container with `--cpus 0.5 --memory 96m`, then
+changes CPU and memory while checking that the container ID and Pod UID stay
+the same. It lowers CPU and raises memory (a supported transition that the
+kubelet should apply), then lowers memory while keeping QoS. If the kubelet
+defers the memory decrease because usage exceeds the new limit, the scenario
+requires an explicit `PodResizePending/Deferred` condition and reports that
+honestly instead of claiming the decrease was applied. It also proves that an
+unsupported `--cpu-shares` field is rejected atomically, that a
+`BestEffort`→`Guaranteed` resize is rejected with a QoS explanation, and that
+an update to a stopped container is persisted and applied to the next Pod.
+
+Without `DINK_E2E_KUBECTL=1`, the CLI, HostConfig, heartbeat, and stopped-start
+checks still run; the Pod UID, spec resources, QoS class, and kubelet-reported
+applied resources are inspected only in kubectl mode. The scenario never
+creates or deletes the namespace and removes only its own containers.
+
 ## Container list ordering and filters
 
 ```bash

@@ -361,6 +361,9 @@ rules:
   - apiGroups: [""]
     resources: ["pods/attach", "pods/exec", "pods/portforward"]
     verbs: ["create", "get"]
+  - apiGroups: [""]
+    resources: ["pods/resize"]
+    verbs: ["update"]
   - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["get", "list", "create", "update", "delete"]
@@ -373,10 +376,13 @@ rules:
 ```
 
 `pods/attach`, `pods/exec`, and `pods/portforward` are used for streaming and
-published ports. `secrets` is only needed for private-registry pulls and the
-standalone config/secret APIs; anonymous pulls do not read or create Secrets.
-The `metrics.k8s.io` rule is only needed with `--metrics-source=kubernetes`;
-without it the stats route returns 501 rather than reading node data.
+published ports. `pods/resize` with `update` is only needed for in-place CPU and
+memory updates through `POST /containers/{id}/update`; dink never deletes or
+recreates a running Pod for that operation. `secrets` is only needed for
+private-registry pulls and the standalone config/secret APIs; anonymous pulls
+do not read or create Secrets. The `metrics.k8s.io` rule is only needed with
+`--metrics-source=kubernetes`; without it the stats route returns 501 rather
+than reading node data.
 
 ### Trust assumptions
 

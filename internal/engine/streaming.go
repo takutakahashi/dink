@@ -952,9 +952,7 @@ func (e *Engine) systemRoutes() {
 	e.handle("GET /containers/{id}/stats", false, e.containerStats)
 	e.handle("POST /containers/{id}/pause", true, e.containerPause)
 	e.handle("POST /containers/{id}/unpause", true, e.containerUnpause)
-	e.handle("POST /containers/{id}/update", true, func(w http.ResponseWriter, r *http.Request) error {
-		return fail(501, "updating container resources in place is not supported by dink")
-	})
+	e.handle("POST /containers/{id}/update", true, e.containerUpdate)
 	e.handle("GET /containers/{id}/top", false, e.containerTop)
 }
 

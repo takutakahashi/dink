@@ -321,6 +321,11 @@ func (e *Engine) groupMemberContainer(ctx context.Context, pod *core.Pod, member
 		Args:    escapeExpansion(argv), WorkingDir: cfg.WorkingDir,
 		SecurityContext: security, Env: podEnv(cfg.Env),
 	}
+	resources, err := containerResourcesFromHostConfig(cfg.HostConfig)
+	if err != nil {
+		return core.Container{}, err
+	}
+	container.Resources = resources
 	ports, err := containerPorts(cfg, false)
 	if err != nil {
 		return core.Container{}, err

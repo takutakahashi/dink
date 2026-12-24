@@ -522,6 +522,11 @@ func (e *Engine) podSpec(ctx context.Context, c ContainerRecord, materialize boo
 		WorkingDir: cfg.WorkingDir, TTY: cfg.Tty, Stdin: cfg.OpenStdin, StdinOnce: cfg.StdinOnce,
 		SecurityContext: security, Env: podEnv(cfg.Env),
 	}
+	resources, err := containerResourcesFromHostConfig(h)
+	if err != nil {
+		return nil, err
+	}
+	workload.Resources = resources
 	for _, target := range sortedKeys(cfg.ExposedPorts) {
 		port, protocol, err := parsePortSpec(target)
 		if err != nil {

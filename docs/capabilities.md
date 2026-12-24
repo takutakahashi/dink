@@ -577,8 +577,7 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   auth and was disposable; the fallback credential is operator-supplied, never
   the client's session credential.
 - Many official Docker Engine API families remain unimplemented and return
-  501 unless noted: in-place
-  `update`, `diff`/`changes`, `checkpoint`, registry `search`,
+  501 unless noted: `diff`/`changes`, `checkpoint`, registry `search`,
   Swarm mutations, plugin mutations, volume drivers, and the legacy
   `POST /build` route.
   `POST /auth` validates supplied credentials against an explicitly
@@ -705,7 +704,22 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   shape and exec rejection are unit-tested; the live E2E asserts the 501 and
   rollback behavior for an ordinary PID-1 workload. Members of a grouped
   (shared network) container are rejected with 501 because their gate process
-  tracks member exit. Container in-place `update` returns 501.
+  tracks member exit.
+- In-place `POST /containers/{id}/update` supports only CPU and memory. A
+  non-zero `NanoCpus` must be an exact multiple of 1 milli-CPU (Kubernetes CPU
+  precision), and `Memory` is a byte count. Supported values are applied as
+  both requests and limits so the Pod QoS class does not change; the handler
+  also rejects a resize that would change QoS (409) before writing. Recognized
+  but unsupported mutable Resources fields and `RestartPolicy` are rejected
+  atomically with 501 naming every field, and invalid values return 400.
+  Running containers use the Kubernetes `pods/resize` subresource (verb
+  `update`) without deleting or recreating the Pod; the Pod UID and container
+  ID stay unchanged. A stopped container has no Pod, so the update persists
+  only `HostConfig` and the next start creates a Pod with those resources. The
+  kubelet may defer a memory limit decrease while usage is above the new
+  limit; inspect reports the desired `HostConfig`, while Pod
+  `PodResizePending`/`PodResizeInProgress` conditions report actual progress.
+  The daemon Role needs `update` on `pods/resize` only for this route.
 - `docker diff`, `docker checkpoint`, Swarm operations, plugin lifecycle
   operations, and volume drivers are not implemented.
   Listing/inspecting the (always empty) plugin set and inactive Swarm reads are

@@ -53,18 +53,44 @@ restart the affected daemon afterwards so it adopts the recreated generation.
 `e2e/root-generation.sh` automates these assertions but has not itself been
 re-run against this exact commit.
 
+## Removed from remaining scope
+
+The following work is deliberately excluded from the remaining Kubernetes
+engine scope. Existing behavior is preserved, and these are not gaps to close
+in this effort:
+
+- `pause`/`unpause`. The existing explicit 501 and process-rollback behavior
+  for an ordinary PID-1 workload stays as documented. Genuine Docker pause
+  would require a cgroup freezer or an injected workload supervisor.
+- Swarm operations. Inactive Swarm reads stay at Docker's standard 503; there
+  is no Swarm backend.
+- Plugin lifecycle operations. The plugin list stays empty and plugin
+  mutations stay explicit 501s; there is no plugin backend.
+- Docker logs `--since`. The existing retained-log filtering (`--since`,
+  `--tail`, `--follow`, and `--until` where documented) stays unchanged. No
+  additional `--since` or log-window behavior is planned here.
+
 ## Compatibility backlog
 
 The following Docker Engine API families remain incomplete or unsupported:
 
-- Container diff and in-place update. `pause`/`unpause` remain partial: dink
-  signals and verifies the visible processes, but a plain Kubernetes container
-  runs its workload as PID 1 and an in-namespace `SIGSTOP` cannot stop the
-  namespace init. dink resumes anything it already stopped and returns 501
-  instead of reporting a partial freeze. Genuine Docker pause semantics need a
-  cgroup freezer or an injected workload supervisor; the paused inspect/list
-  shape and exec 409 rejection are unit-tested for that future runtime.
-  Streaming stats is implemented through the optional configured Kubernetes
+- In-place CPU/memory update is implemented for the supported subset only.
+  `POST /containers/{id}/update` accepts `NanoCpus` at exact milli-CPU
+  precision and `Memory` in bytes, applies both as requests and limits, and
+  preserves the Pod QoS class. Any other mutable Resources field or
+  RestartPolicy value is rejected atomically with 501 naming the field(s);
+  invalid values return 400 and a QoS-changing resize returns 409 before a
+  write. Running containers use the Kubernetes `pods/resize` subresource
+  without deleting or recreating the Pod. A stopped container has no Pod, so
+  the update persists `HostConfig` only and the next start creates a Pod with
+  those resources. Kubelet may defer a memory limit decrease while usage is
+  above the target; the requested spec remains recorded and the Pod resize
+  conditions report the actual progress.
+- `docker diff` remains unsupported because dink retains no writable container
+  layer. Stop deletes the backing Pod and its rootfs, so a stopped container
+  also has no filesystem to diff. `docker cp`/`docker export` from a stopped
+  container fail for the same reason.
+- Streaming stats is implemented through the optional configured Kubernetes
   metrics source and live-verified; `POST /commit` is implemented and
   live-verified for running containers with the registry image handoff,
   including mount and kubelet-generated-file exclusions, but cannot commit a
@@ -99,9 +125,8 @@ The following Docker Engine API families remain incomplete or unsupported:
   Compose/Buildx `/grpc` requires the opt-in managed rootless BuildKit builder
   (`--buildkit-image` plus the push/runtime handoff). An explicitly configured
   external endpoint alone is refused with 501 rather than trusted.
-- Swarm operations, plugin lifecycle operations, checkpoint, and volume
-  drivers. Inactive Swarm object reads return 503 and the plugin list is empty;
-  there is no Swarm or plugin backend.
+- Checkpoint operations and volume drivers. Swarm and plugin behavior is
+  covered by the removed-scope section above.
 - Writable bidirectional host binds without an operator-mapped shared PVC;
   ordinary host binds remain snapshot or read-only semantics as documented.
 - Dynamic joins to an already-created shared `network_mode` Pod; all members

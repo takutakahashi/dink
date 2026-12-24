@@ -191,6 +191,40 @@ scenarios:
       init are covered by unit tests; a live positive pause remains blocked on
       a freezer or supervisor runtime.
 
+  - name: container-update
+    entrypoint: e2e/update.sh
+    timeout_seconds: 420
+    prerequisites:
+      dink: running daemon
+      cluster: Kubernetes with pods/resize and InPlacePodVerticalScaling enabled (verified on k3s v1.36.4)
+      rbac: update on pods/resize in DINK_E2E_NAMESPACE
+      client: docker CLI; kubectl and jq for the optional Pod checks
+      image: image with sh and true in PATH (default busybox:1.37)
+      env:
+        DOCKER_HOST: required
+        DINK_E2E_KUBECTL: optional, set 1 to inspect the owned Pod and kubelet-reported resources
+        KUBECONFIG: required when DINK_E2E_KUBECTL=1
+        DINK_E2E_NAMESPACE: required when DINK_E2E_KUBECTL=1
+        DINK_E2E_IMAGE: optional, default busybox:1.37
+    covers:
+      - startup with --cpus and --memory creates CPU and memory requests=limits (Guaranteed)
+      - CPU decrease plus memory increase resizes the same Pod UID and container ID in place
+      - memory decrease keeps the desired spec and Guaranteed QoS; an idle workload applies it, and an explicit kubelet Deferred condition is reported instead of being claimed as applied
+      - unsupported CpuShares is rejected atomically and changes neither HostConfig nor Pod resources
+      - a BestEffort to Guaranteed resize is rejected atomically with a QoS explanation
+      - update while stopped persists HostConfig only; the next start creates a new Pod with those resources
+    cleanup:
+      - force-removes only the two scenario containers and local temporary directory
+    note: >-
+      The implementation calls Pods().UpdateResize (verb update on pods/resize)
+      and never deletes/recreates a running Pod. It sets both requests and
+      limits for the changed CPU/memory values so the Pod QoS class stays
+      stable; Kubernetes rejects a QoS-class change and dink rejects it before
+      any write. Memory limit decreases are subject to kubelet deferral while
+      usage exceeds the target, so the scenario accepts only an explicit
+      PodResizePending/Deferred report in that case. The supervisor runs this
+      scenario on k3s; it is not yet live-verified at this commit.
+
   - name: alias-isolation
     entrypoint: e2e/alias-isolation.sh
     timeout_seconds: 900
