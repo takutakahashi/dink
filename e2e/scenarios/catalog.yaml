@@ -193,7 +193,7 @@ scenarios:
 
   - name: container-update
     entrypoint: e2e/update.sh
-    timeout_seconds: 420
+    timeout_seconds: 480
     prerequisites:
       dink: running daemon
       cluster: Kubernetes with pods/resize and InPlacePodVerticalScaling enabled (verified on k3s v1.36.4)
@@ -213,8 +213,9 @@ scenarios:
       - unsupported CpuShares is rejected atomically and changes neither HostConfig nor Pod resources
       - a BestEffort to Guaranteed resize is rejected atomically with a QoS explanation
       - update while stopped persists HostConfig only; the next start creates a new Pod with those resources
+      - a shared-network member resize changes only that member; the Burstable QoS class, owner workload and dink-gate helper remain unchanged
     cleanup:
-      - force-removes only the two scenario containers and local temporary directory
+      - force-removes only the scenario containers and local temporary directory
     note: >-
       The implementation calls Pods().UpdateResize (verb update on pods/resize)
       and never deletes/recreates a running Pod. It sets both requests and

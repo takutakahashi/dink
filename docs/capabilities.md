@@ -714,8 +714,10 @@ cluster with the Docker CLI 29.x and Docker Compose 5.8.1:
   atomically with 501 naming every field, and invalid values return 400.
   Running containers use the Kubernetes `pods/resize` subresource (verb
   `update`) without deleting or recreating the Pod; the Pod UID and container
-  ID stay unchanged. A stopped container has no Pod, so the update persists
-  only `HostConfig` and the next start creates a Pod with those resources. The
+  ID stay unchanged. For a shared-network container, only that member's
+  container resources change; the Pod QoS class, owner workload and gate
+  helper remain untouched. A stopped container has no Pod, so the update persists only
+  `HostConfig` and the next start creates a Pod with those resources. The
   kubelet may defer a memory limit decrease while usage is above the new
   limit; inspect reports the desired `HostConfig`, while Pod
   `PodResizePending`/`PodResizeInProgress` conditions report actual progress.

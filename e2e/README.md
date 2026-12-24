@@ -99,7 +99,11 @@ requires an explicit `PodResizePending/Deferred` condition and reports that
 honestly instead of claiming the decrease was applied. It also proves that an
 unsupported `--cpu-shares` field is rejected atomically, that a
 `BestEffort`→`Guaranteed` resize is rejected with a QoS explanation, and that
-an update to a stopped container is persisted and applied to the next Pod.
+an update to a stopped container is persisted and applied to the next Pod. It
+also creates a shared-network owner/member pair with explicit initial resources
+and resizes only the member, checking that the member resources change, the
+Burstable QoS class is unchanged, and the owner workload and `dink-gate` helper
+resources stay untouched.
 
 Without `DINK_E2E_KUBECTL=1`, the CLI, HostConfig, heartbeat, and stopped-start
 checks still run; the Pod UID, spec resources, QoS class, and kubelet-reported

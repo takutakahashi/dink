@@ -16,6 +16,8 @@ set -Eeuo pipefail
 IMAGE="${DINK_E2E_UPDATE_IMAGE:-${DINK_E2E_IMAGE:-busybox:1.37}}"
 CONTAINER="dink-e2e-update-$(date +%s)-$RANDOM"
 QOS_CONTAINER="dink-e2e-update-qos-$(date +%s)-$RANDOM"
+GROUP_OWNER="dink-e2e-update-group-owner-$(date +%s)-$RANDOM"
+GROUP_MEMBER="dink-e2e-update-group-member-$(date +%s)-$RANDOM"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/dink-e2e-update.XXXXXX")"
 
 pass() { printf 'PASS  %s\n' "$*"; }
@@ -25,6 +27,7 @@ cleanup() {
   status=$?
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   docker rm -f "$QOS_CONTAINER" >/dev/null 2>&1 || true
+  docker rm -f "$GROUP_MEMBER" "$GROUP_OWNER" >/dev/null 2>&1 || true
   rm -rf "$TMP"
   exit "$status"
 }
@@ -40,8 +43,8 @@ if [[ "${DINK_E2E_KUBECTL:-0}" == "1" ]]; then
 fi
 
 container_id() { docker inspect -f '{{.Id}}' "$1"; }
-host_nano() { docker inspect -f '{{.HostConfig.NanoCpus}}' "$1"; }
-host_memory() { docker inspect -f '{{.HostConfig.Memory}}' "$1"; }
+host_nano() { docker inspect -f '{{with index .HostConfig "NanoCpus"}}{{.}}{{else}}0{{end}}' "$1"; }
+host_memory() { docker inspect -f '{{with index .HostConfig "Memory"}}{{.}}{{else}}0{{end}}' "$1"; }
 running() { docker inspect -f '{{.State.Running}}' "$1"; }
 log_lines() { docker logs "$1" 2>&1 | wc -l | tr -d ' '; }
 
@@ -147,6 +150,22 @@ pod_besteffort_check() {
               and (((.resources.limits // {}) | length) == 0)] | all)
   ' <<<"$json" >/dev/null ||
     fail "Pod $short is not an unchanged BestEffort Pod: $json"
+}
+
+pod_container_check() {
+  local json="$1" uid="$2" name="$3" cpu="$4" memory="$5" qos="$6"
+  jq -e --arg uid "$uid" --arg name "$name" --arg cpu "$cpu" --arg memory "$memory" --arg qos "$qos" '
+    [.items[] | select(.metadata.uid == $uid)] as $pods
+    | (($pods | length) == 1)
+      and (($pods[0].status.qosClass // "") == $qos)
+      and (([$pods[0].spec.containers[] | select(.name == $name)] | length) == 1)
+      and ([$pods[0].spec.containers[]
+            | select(.name == $name)
+            | ((.resources.requests.cpu == $cpu)
+               and (.resources.limits.cpu == $cpu)
+               and (.resources.requests.memory == $memory)
+               and (.resources.limits.memory == $memory))] | all)
+  ' <<<"$json" >/dev/null
 }
 
 pod_actual() {
@@ -319,6 +338,9 @@ docker update --cpus 0.75 --memory 128m "$CONTAINER" >/dev/null
 [[ "$(container_id "$CONTAINER")" == "$CID" ]] || fail "stopped update changed the container ID"
 [[ "$(host_nano "$CONTAINER")" == "750000000" && "$(host_memory "$CONTAINER")" == "134217728" ]] ||
   fail "stopped update HostConfig = $(host_nano "$CONTAINER")/$(host_memory "$CONTAINER")"
+if [[ "$KUBECTL" == 1 ]]; then
+  wait_pod_gone "$SHORT"
+fi
 pass "stopped container update persisted CPU and memory without a Pod"
 
 docker start "$CONTAINER" >/dev/null
@@ -335,4 +357,62 @@ fi
 wait_lines "$CONTAINER" 2 >/dev/null
 pass "next start created a new Pod with the persisted CPU and memory"
 
-echo "E2E UPDATE PASS (in-place resize, QoS invariants, atomic rejection, stopped persistence; container $CONTAINER)"
+GROUP_OWNER_ID="$(docker create --name "$GROUP_OWNER" --cpus 0.5 --memory 128m "$IMAGE" sleep 300)"
+GROUP_MEMBER_ID="$(docker create --name "$GROUP_MEMBER" --network "container:$GROUP_OWNER_ID" --cpus 0.1 --memory 32m "$IMAGE" sleep 300)"
+docker start "$GROUP_OWNER" >/dev/null
+wait_exec "$GROUP_OWNER"
+docker start "$GROUP_MEMBER" >/dev/null
+wait_exec "$GROUP_MEMBER"
+
+GROUP_OWNER_NANO="$(host_nano "$GROUP_OWNER")"
+GROUP_OWNER_MEMORY="$(host_memory "$GROUP_OWNER")"
+[[ "$GROUP_OWNER_NANO" == "500000000" && "$GROUP_OWNER_MEMORY" == "134217728" ]] ||
+  fail "group owner HostConfig = $GROUP_OWNER_NANO/$GROUP_OWNER_MEMORY, want 500000000/134217728"
+[[ "$(host_nano "$GROUP_MEMBER")" == "100000000" && "$(host_memory "$GROUP_MEMBER")" == "33554432" ]] ||
+  fail "group member HostConfig = $(host_nano "$GROUP_MEMBER")/$(host_memory "$GROUP_MEMBER"), want 100000000/33554432"
+GROUP_SHORT="${GROUP_OWNER_ID:0:12}"
+GROUP_UID=""
+GROUP_QOS=""
+GROUP_MEMBER_KUBE=""
+GROUP_OWNER_RES=""
+GROUP_GATE_RES=""
+if [[ "$KUBECTL" == 1 ]]; then
+  GROUP_UID="$(wait_pod_uid "$GROUP_SHORT")"
+  GROUP_JSON="$(pod_json "$GROUP_SHORT")"
+  GROUP_QOS="$(jq -r '.items[0].status.qosClass // empty' <<<"$GROUP_JSON")"
+  [[ "$GROUP_QOS" == "Burstable" ]] ||
+    fail "shared group Pod QoS = ${GROUP_QOS:-?}, want Burstable before the member resize: $GROUP_JSON"
+  GROUP_MEMBER_KUBE="$(jq -r --arg uid "$GROUP_UID" '[.items[] | select(.metadata.uid == $uid) | .spec.containers[] | select(.name | startswith("member-")) | .name] | first // empty' <<<"$GROUP_JSON")"
+  [[ -n "$GROUP_MEMBER_KUBE" && "$GROUP_MEMBER_KUBE" != "null" ]] ||
+    fail "could not identify the shared-network member container: $GROUP_JSON"
+  pod_container_check "$GROUP_JSON" "$GROUP_UID" "$GROUP_MEMBER_KUBE" "100m" "32Mi" "$GROUP_QOS" ||
+    fail "initial shared-network member resources/QoS do not match 100m/32Mi $GROUP_QOS: $GROUP_JSON"
+  GROUP_OWNER_RES="$(jq -S -c --arg uid "$GROUP_UID" '[.items[] | select(.metadata.uid == $uid) | .spec.containers[] | select(.name == "workload") | .resources] | first' <<<"$GROUP_JSON")"
+  GROUP_GATE_RES="$(jq -S -c --arg uid "$GROUP_UID" '[.items[] | select(.metadata.uid == $uid) | .spec.containers[] | select(.name == "dink-gate") | .resources] | first' <<<"$GROUP_JSON")"
+  [[ -n "$GROUP_OWNER_RES" && "$GROUP_OWNER_RES" != "null" ]] ||
+    fail "could not identify the owner workload resources: $GROUP_JSON"
+  [[ -n "$GROUP_GATE_RES" && "$GROUP_GATE_RES" != "null" ]] ||
+    fail "could not identify the dink-gate helper resources: $GROUP_JSON"
+fi
+
+docker update --cpus 0.25 --memory 64m "$GROUP_MEMBER" >/dev/null
+[[ "$(container_id "$GROUP_MEMBER")" == "$GROUP_MEMBER_ID" ]] || fail "member update changed the member container ID"
+[[ "$(running "$GROUP_MEMBER")" == "true" ]] || fail "member is not running after the resize"
+[[ "$(host_nano "$GROUP_MEMBER")" == "250000000" && "$(host_memory "$GROUP_MEMBER")" == "67108864" ]] ||
+  fail "member HostConfig after resize = $(host_nano "$GROUP_MEMBER")/$(host_memory "$GROUP_MEMBER")"
+[[ "$(host_nano "$GROUP_OWNER")" == "$GROUP_OWNER_NANO" && "$(host_memory "$GROUP_OWNER")" == "$GROUP_OWNER_MEMORY" ]] ||
+  fail "member update changed the owner HostConfig"
+if [[ "$KUBECTL" == 1 ]]; then
+  GROUP_AFTER="$(pod_json "$GROUP_SHORT")"
+  [[ "$(jq -r '.items[0].metadata.uid // empty' <<<"$GROUP_AFTER")" == "$GROUP_UID" ]] ||
+    fail "member update replaced the shared Pod"
+  pod_container_check "$GROUP_AFTER" "$GROUP_UID" "$GROUP_MEMBER_KUBE" "250m" "64Mi" "$GROUP_QOS" ||
+    fail "member resources/QoS were not resized in the shared Pod: $GROUP_AFTER"
+  [[ "$(jq -S -c --arg uid "$GROUP_UID" '[.items[] | select(.metadata.uid == $uid) | .spec.containers[] | select(.name == "workload") | .resources] | first' <<<"$GROUP_AFTER")" == "$GROUP_OWNER_RES" ]] ||
+    fail "member update changed the owner workload resources"
+  [[ "$(jq -S -c --arg uid "$GROUP_UID" '[.items[] | select(.metadata.uid == $uid) | .spec.containers[] | select(.name == "dink-gate") | .resources] | first' <<<"$GROUP_AFTER")" == "$GROUP_GATE_RES" ]] ||
+    fail "member update changed the gate helper resources"
+fi
+pass "shared-network member update changed only the member resources and kept Burstable QoS"
+
+echo "E2E UPDATE PASS (in-place resize, QoS invariants, atomic rejection, stopped persistence, grouped member isolation; container $CONTAINER)"
