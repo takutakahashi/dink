@@ -1,8 +1,17 @@
 # dink E2E harness
 
-These scripts exercise a **running** dink daemon through the Docker CLI. They do
-not deploy dink, create namespaces, or use cluster credentials directly unless
-`DINK_E2E_KUBECTL=1` requests the isolation checks.
+The daemon scenarios exercise a **running** dink daemon through the Docker CLI.
+They use cluster credentials directly only when `DINK_E2E_KUBECTL=1` requests
+Kubernetes checks.
+
+## Container image
+
+Run `./e2e/image-smoke.sh` with Docker Buildx connected to a Docker daemon on
+`linux/amd64`. This builds the repository Dockerfile, runs `dink --help` inside
+the image, and removes the test image tag. GitHub Actions runs the same check
+after Gitleaks and publishes `linux/amd64` and `linux/arm64` images to
+`ghcr.io/<owner>/<repository>` on default-branch pushes. Published tags are
+`latest` and `sha-<full-commit-sha>`.
 
 ## Compose lifecycle
 
