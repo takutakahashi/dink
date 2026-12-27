@@ -40,6 +40,9 @@ func (e *Engine) ensureVolume(ctx context.Context, name string, labels map[strin
 			return VolumeRecord{}, err
 		}
 		volume.PVCName = e.volumePVCName(volume.Name)
+		if e.cfg.ReservedSlots > 0 {
+			volume.PVCName = record.Name
+		}
 		if err := e.ensurePVC(ctx, volume); err != nil {
 			return VolumeRecord{}, err
 		}
@@ -57,6 +60,13 @@ func (e *Engine) ensureVolume(ctx context.Context, name string, labels map[strin
 		Name: name, CreatedAt: time.Now().UTC(), Driver: "kubernetes", Mountpoint: "/var/lib/dink/volumes/" + name,
 		Labels: labels, Options: map[string]string{}, PVCName: e.volumePVCName(name),
 	}
+	if e.cfg.ReservedSlots > 0 {
+		slot, _, err := e.resolveSlot(ctx, "volume", name)
+		if err != nil {
+			return VolumeRecord{}, err
+		}
+		volume.PVCName = slot
+	}
 	if err := e.ensurePVC(ctx, volume); err != nil {
 		return VolumeRecord{}, err
 	}
@@ -68,11 +78,11 @@ func (e *Engine) ensureVolume(ctx context.Context, name string, labels map[strin
 }
 
 func (e *Engine) ensurePVC(ctx context.Context, volume VolumeRecord) error {
-	name := e.volumePVCName(volume.Name)
+	name := volume.PVCName
 	pvcs := e.client.CoreV1().PersistentVolumeClaims(e.namespace)
 	existing, err := pvcs.Get(ctx, name, meta.GetOptions{})
 	if err == nil {
-		if !e.owns(existing, "volume") {
+		if !e.owns(existing, "volume") || (e.cfg.ReservedSlots > 0 && (existing.DeletionTimestamp != nil || existing.Annotations["dink.io/volume"] != volume.Name)) {
 			return fail(409, "PVC name is occupied by an unowned object")
 		}
 		return nil
@@ -91,13 +101,17 @@ func (e *Engine) ensurePVC(ctx context.Context, volume VolumeRecord) error {
 			Resources:   core.VolumeResourceRequirements{Requests: core.ResourceList{core.ResourceStorage: quantity}},
 		},
 	}
+	object.Name = name
+	if e.cfg.ReservedSlots > 0 {
+		object.Annotations = map[string]string{"dink.io/volume": volume.Name}
+	}
 	_, err = pvcs.Create(ctx, object, meta.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
 		existing, getErr := pvcs.Get(ctx, name, meta.GetOptions{})
 		if getErr != nil {
 			return getErr
 		}
-		if !e.owns(existing, "volume") {
+		if !e.owns(existing, "volume") || (e.cfg.ReservedSlots > 0 && (existing.DeletionTimestamp != nil || existing.Annotations["dink.io/volume"] != volume.Name)) {
 			return fail(409, "PVC name is occupied by an unowned object")
 		}
 		return nil
@@ -120,6 +134,9 @@ func (e *Engine) findVolume(ctx context.Context, ref string) (*core.ConfigMap, V
 	// The PVC name is derived, never trusted from persisted state, so delete,
 	// prune, and workload materialization cannot disagree with creation.
 	volume.PVCName = e.volumePVCName(volume.Name)
+	if e.cfg.ReservedSlots > 0 {
+		volume.PVCName = record.Name
+	}
 	return record, volume, nil
 }
 

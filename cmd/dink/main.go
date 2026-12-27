@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -26,6 +27,7 @@ func main() {
 	kubeQPS := flag.Float64("kube-qps", 50, "client-side Kubernetes request rate limit; concurrent Compose waits poll Pod and record state, so client-go's 5 QPS default is too low")
 	kubeBurst := flag.Int("kube-burst", 100, "client-side Kubernetes burst above --kube-qps")
 	namespace := flag.String("namespace", "", "Kubernetes namespace (defaults to kubeconfig context)")
+	slots := flag.Int("reserved-slots", 0, "reserved names per kind (0 disables)")
 	scope := flag.String("scope", "default", "dink instance name within the namespace")
 	dnsDomain := flag.String("dns-domain", "dink.local", "domain used for scoped container aliases")
 	clusterDomain := flag.String("cluster-domain", "cluster.local", "Kubernetes cluster DNS domain that the scoped resolver must deny")
@@ -63,7 +65,18 @@ func main() {
 	buildKitRegistryPodSelector := flag.String("buildkit-registry-pod-selector", "", "key=value[,key=value] label selector for the operator-owned registry Pods the managed builder may reach; needed when the CNI does not match Pod IPs via ipBlock")
 	buildKitPushSecret := flag.String("buildkit-push-secret", "", "optional operator-created dockerconfigjson Secret for authenticated managed-builder pushes; read in memory and used only as a scoped /session fallback when Buildx supplies no credentials for the configured builder registry; never mounted into the builder or persisted")
 	buildKitAllowSetuidHelper := flag.Bool("buildkit-allow-setuid-helper", false, "opt-in: clear no_new_privs and add SETUID/SETGID for the managed rootless builder so newuidmap/newgidmap can create a user namespace; never enables privileged, host namespaces, hostPath, or token mounts")
+	printRole := flag.Bool("print-slot-role", false, "print the reserved-slot Role as JSON and exit")
 	flag.Parse()
+	if *printRole {
+		role, err := engine.SlotRole(*namespace, *scope, *slots)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(role); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	loading := clientcmd.NewDefaultClientConfigLoadingRules()
 	loading.ExplicitPath = *kubeconfig
@@ -88,7 +101,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	handler, err := engine.New(ctx, engine.Config{
-		Namespace: *namespace, Scope: *scope, CoreDNSImage: *coreDNSImage, DNSDomain: *dnsDomain, ClusterDomain: *clusterDomain,
+		Namespace: *namespace, Scope: *scope, ReservedSlots: *slots, CoreDNSImage: *coreDNSImage, DNSDomain: *dnsDomain, ClusterDomain: *clusterDomain,
 		ClusterDNSNamespace: *clusterDNSNamespace, ShimImage: *shimImage, VolumeSize: *volumeSize,
 		PodCIDRs: splitList(*podCIDRs), ServiceCIDRs: splitList(*serviceCIDRs),
 		RegistryPush: *registryPush, RegistryRuntime: *registryRuntime,

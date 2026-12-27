@@ -466,6 +466,7 @@ type DNSEntry struct {
 }
 
 type DNSZone struct {
+	slotName   string
 	ID         string
 	NetworkIDs []string
 }

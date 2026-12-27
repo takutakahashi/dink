@@ -460,3 +460,32 @@ mise exec go@1.25 -- go build ./...
 mise exec go@1.25 -- go vet ./...
 mise exec go@1.25 -- go test ./... -count=1
 ```
+
+## Reserved slots (opt-in)
+
+Use a fresh unique scope per session and one daemon per scope. A trusted
+provisioner can render the Role offline before starting dink.
+
+```bash
+dink --namespace workloads --scope session-abc --reserved-slots 20 --print-slot-role
+```
+
+Bind the Role to that session's daemon ServiceAccount only. Start dink with
+the same namespace, scope and slot count, omitting `--print-slot-role`.
+Keep the count fixed for the lifetime of the root ConfigMap. Remove the
+binding before deleting the root and Role.
+
+The limit (1–256, default 0 disables slots) applies separately to container,
+image, volume, exec, network and DNS records. Each record occupies a named
+ConfigMap. Enumeration costs one GET per slot. A full pool returns HTTP 409.
+The ConfigMap name is reused for its associated Pod, PVC, network policy or
+DNS resources. Deleting the record frees the slot. Track UIDs across name
+reuse. This profile excludes BuildKit, bind mounts, registry Secrets,
+standalone configs/secrets, resize and Kubernetes metrics.
+
+**Shared namespaces require admission enforcement.** Kubernetes RBAC cannot
+restrict top-level create by name. Enforce allowed names and ownership per
+authenticated daemon, including workload templates, referenced volumes,
+service accounts, selectors and network policies. Prevent token mounts,
+privileged workloads and cross-scope references. The Role alone does not
+establish tenant isolation.

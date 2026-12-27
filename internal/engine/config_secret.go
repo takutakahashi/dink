@@ -56,6 +56,9 @@ type ConfigSecretUpdateRequest struct {
 }
 
 func (e *Engine) createConfig(w http.ResponseWriter, r *http.Request) error {
+	if e.cfg.ReservedSlots > 0 {
+		return fail(501, "reserved slots do not support standalone configs or secrets")
+	}
 	var request ConfigCreateRequest
 	if err := decode(w, r, &request); err != nil {
 		return err
@@ -85,6 +88,9 @@ func (e *Engine) createConfig(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (e *Engine) createSecret(w http.ResponseWriter, r *http.Request) error {
+	if e.cfg.ReservedSlots > 0 {
+		return fail(501, "reserved slots do not support standalone configs or secrets")
+	}
 	var request SecretCreateRequest
 	if err := decode(w, r, &request); err != nil {
 		return err

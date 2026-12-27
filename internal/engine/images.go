@@ -303,6 +303,9 @@ func registryAuthFromHeader(value string) (*RegistryAuth, error) {
 }
 
 func (e *Engine) ensurePullSecret(ctx context.Context, image ImageRecord, auth *RegistryAuth) (string, error) {
+	if e.cfg.ReservedSlots > 0 {
+		return "", fail(501, "reserved slots do not support pull Secrets")
+	}
 	name := e.metadata("image", e.imageStorageKey(image)+"/pull").Name
 	payload, err := dockerConfigJSON(image.Ref, auth)
 	if err != nil {
