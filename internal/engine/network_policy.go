@@ -41,6 +41,13 @@ func (e *Engine) ensureNetworkPolicy(ctx context.Context, network NetworkRecord)
 	udp, tcp := core.ProtocolUDP, core.ProtocolTCP
 	labels := e.workloadLabels(network.ID)
 	policyMeta := e.metadata("network", network.ID+"/policy")
+	if e.cfg.ReservedSlots > 0 {
+		name, err := e.policySlot(ctx, network)
+		if err != nil {
+			return err
+		}
+		policyMeta.Name = name
+	}
 	policyMeta.Labels[networkLabel] = digest(network.ID)[:20]
 	policyMeta.Annotations = map[string]string{"dink.io/network": network.Name}
 	egress := []networkingv1.NetworkPolicyEgressRule{
@@ -123,8 +130,28 @@ func (e *Engine) externalEgressCIDRs() ([]string, error) {
 	return result, nil
 }
 
+func (e *Engine) policySlot(ctx context.Context, network NetworkRecord) (string, error) {
+	if network.ID == e.defaultNetworkID() {
+		return SlotName(e.scope, "bridge", 0), nil
+	}
+	record, current, err := e.findNetwork(ctx, network.ID)
+	if err != nil {
+		return "", err
+	}
+	if current.ID != network.ID {
+		return "", fail(409, "network slot identity mismatch")
+	}
+	return record.Name, nil
+}
 func (e *Engine) ensureNetworkPolicyDelete(ctx context.Context, network NetworkRecord) error {
 	name := e.metadata("network", network.ID+"/policy").Name
+	if e.cfg.ReservedSlots > 0 {
+		slot, err := e.policySlot(ctx, network)
+		if err != nil {
+			return err
+		}
+		name = slot
+	}
 	policies := e.client.NetworkingV1().NetworkPolicies(e.namespace)
 	existing, err := policies.Get(ctx, name, meta.GetOptions{})
 	if apierrors.IsNotFound(err) {

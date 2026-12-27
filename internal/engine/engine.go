@@ -45,6 +45,7 @@ type object = map[string]any
 type Config struct {
 	Namespace             string
 	Scope                 string
+	ReservedSlots         int
 	CoreDNSImage          string
 	DNSDomain             string
 	ClusterDomain         string
@@ -205,6 +206,12 @@ func New(ctx context.Context, cfg Config, deps Dependencies) (*Engine, error) {
 	if deps.Client == nil {
 		return nil, errors.New("Kubernetes client is required")
 	}
+	if cfg.ReservedSlots < 0 || cfg.ReservedSlots > 256 {
+		return nil, errors.New("reserved-slots must be between 0 and 256")
+	}
+	if cfg.ReservedSlots > 0 && (buildKitTransportConfigured(cfg) || len(cfg.BindRoots) > 0 || len(cfg.BindPVCMappings) > 0 || cfg.RegistryRuntimeSecret != "" || cfg.MetricsSource != "") {
+		return nil, errors.New("reserved slots do not support BuildKit, bind mounts, registry secrets or metrics")
+	}
 	if cfg.Namespace == "" || cfg.Scope == "" {
 		return nil, errors.New("namespace and scope are required")
 	}
@@ -283,7 +290,7 @@ func New(ctx context.Context, cfg Config, deps Dependencies) (*Engine, error) {
 		logf = log.Printf
 	}
 
-	root, err := ensureRoot(ctx, deps.Client, cfg.Namespace, cfg.Scope)
+	root, err := ensureRoot(ctx, deps.Client, cfg.Namespace, cfg.Scope, cfg.ReservedSlots)
 	if err != nil {
 		return nil, err
 	}
@@ -447,7 +454,11 @@ func (e *Engine) Close() {
 	e.bindPVC = nil
 }
 
-func ensureRoot(ctx context.Context, client kubernetes.Interface, namespace, scope string) (*core.ConfigMap, error) {
+func ensureRoot(ctx context.Context, client kubernetes.Interface, namespace, scope string, slots int) (*core.ConfigMap, error) {
+	annotations := map[string]string{"dink.io/scope": scope}
+	if slots > 0 {
+		annotations["dink.io/reserved-slots"] = fmt.Sprint(slots)
+	}
 	name := generatedName("instance", scope)
 	maps := client.CoreV1().ConfigMaps(namespace)
 	root, err := maps.Get(ctx, name, meta.GetOptions{})
@@ -458,7 +469,7 @@ func ensureRoot(ctx context.Context, client kubernetes.Interface, namespace, sco
 				Labels: map[string]string{
 					baseLabel: "true", kindLabel: "instance", scopeHashLabel: digest(scope)[:16],
 				},
-				Annotations: map[string]string{"dink.io/scope": scope},
+				Annotations: annotations,
 			},
 		}, meta.CreateOptions{})
 		if apierrors.IsAlreadyExists(err) {
@@ -471,6 +482,9 @@ func ensureRoot(ctx context.Context, client kubernetes.Interface, namespace, sco
 	if root.Labels[baseLabel] != "true" || root.Labels[kindLabel] != "instance" ||
 		root.Annotations["dink.io/scope"] != scope || root.Labels[scopeHashLabel] != digest(scope)[:16] {
 		return nil, fmt.Errorf("ConfigMap %s exists but is not the dink instance for scope %q", name, scope)
+	}
+	if root.Annotations["dink.io/reserved-slots"] != annotations["dink.io/reserved-slots"] {
+		return nil, fmt.Errorf("reserved slot count differs from existing scope %q", scope)
 	}
 	if root.UID == "" {
 		return nil, fmt.Errorf("dink instance ConfigMap %s has no UID; refusing to operate without ownership identity", name)
@@ -516,7 +530,18 @@ func (e *Engine) store(ctx context.Context, kind, identity string, value any) (*
 	if err != nil {
 		return nil, err
 	}
-	name := e.metadata(kind, identity).Name
+	object := e.metadata(kind, identity)
+	if e.cfg.ReservedSlots > 0 {
+		name, exists, err := e.resolveSlot(ctx, kind, identity)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			return nil, fail(409, "duplicate %s record", kind)
+		}
+		object.Name = name
+	}
+	name := object.Name
 	maps := e.client.CoreV1().ConfigMaps(e.namespace)
 	existing, err := maps.Get(ctx, name, meta.GetOptions{})
 	if err == nil {
@@ -528,7 +553,7 @@ func (e *Engine) store(ctx context.Context, kind, identity string, value any) (*
 	if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
-	return maps.Create(ctx, &core.ConfigMap{ObjectMeta: e.metadata(kind, identity), Data: map[string]string{"name": identity, "record": string(data)}}, meta.CreateOptions{})
+	return maps.Create(ctx, &core.ConfigMap{ObjectMeta: object, Data: map[string]string{"name": identity, "record": string(data)}}, meta.CreateOptions{})
 }
 
 func (e *Engine) updateRecord(ctx context.Context, record *core.ConfigMap, value any) error {
@@ -553,6 +578,13 @@ func (e *Engine) updateRecord(ctx context.Context, record *core.ConfigMap, value
 }
 
 func (e *Engine) records(ctx context.Context, kind string) ([]core.ConfigMap, error) {
+	if e.cfg.ReservedSlots > 0 {
+		if kind == "secret" || kind == "config" {
+			return nil, nil
+		}
+		items, _, err := e.scanSlots(ctx, kind)
+		return items, err
+	}
 	list, err := e.client.CoreV1().ConfigMaps(e.namespace).List(ctx, meta.ListOptions{LabelSelector: e.ownedSelector(kind)})
 	if err != nil {
 		return nil, err
@@ -568,6 +600,18 @@ func (e *Engine) records(ctx context.Context, kind string) ([]core.ConfigMap, er
 }
 
 func (e *Engine) getRecord(ctx context.Context, kind, identity string) (*core.ConfigMap, error) {
+	if e.cfg.ReservedSlots > 0 {
+		items, err := e.records(ctx, kind)
+		if err != nil {
+			return nil, err
+		}
+		for i := range items {
+			if items[i].Data["name"] == identity {
+				return &items[i], nil
+			}
+		}
+		return nil, fail(404, "no such %s: %s", kind, identity)
+	}
 	record, err := e.client.CoreV1().ConfigMaps(e.namespace).Get(ctx, e.metadata(kind, identity).Name, meta.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, fail(404, "no such %s: %s", kind, identity)

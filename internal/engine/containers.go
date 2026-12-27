@@ -94,7 +94,11 @@ func (e *Engine) findContainerRecordByObjectName(ctx context.Context, name, expe
 }
 
 func (e *Engine) pod(ctx context.Context, id string) (*core.Pod, error) {
-	pod, err := e.client.CoreV1().Pods(e.namespace).Get(ctx, e.metadata("pod", id).Name, meta.GetOptions{})
+	name, err := e.podName(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	pod, err := e.client.CoreV1().Pods(e.namespace).Get(ctx, name, meta.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, nil
 	}
@@ -562,6 +566,13 @@ func (e *Engine) podSpec(ctx context.Context, c ContainerRecord, materialize boo
 			SecurityContext: &core.PodSecurityContext{SeccompProfile: &core.SeccompProfile{Type: core.SeccompProfileTypeRuntimeDefault}},
 			Hostname:        cfg.Hostname, RestartPolicy: core.RestartPolicyNever, Containers: []core.Container{workload},
 		},
+	}
+	if materialize && e.cfg.ReservedSlots > 0 {
+		name, err := e.podName(ctx, c.ID)
+		if err != nil {
+			return nil, err
+		}
+		pod.Name = name
 	}
 	pod.Labels[containerLabel] = shortID(c.ID)
 	pod.Labels[workloadLabel] = "true"

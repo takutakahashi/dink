@@ -573,3 +573,9 @@ This requires the same explicit BuildKit and registry handoff as `build.sh`.
 It builds a base service and an app whose build uses
 `additional_contexts: dep: service:base`, then checks that the app copied a file
 from the base context and that `compose run app` executes.
+
+## Reserved slots
+
+Run `DINK_BIN=./dink ./e2e/reserved-slots.sh` with jq to check the CLI's
+offline Role output for two independent scopes. It requires no cluster or
+credentials and does not exercise admission or Kubernetes authorization.

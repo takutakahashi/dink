@@ -40,6 +40,9 @@ func (d *KubeDNS) zoneLabels(zone DNSZone) map[string]string {
 
 func (d *KubeDNS) objectMeta(zone DNSZone, suffix string) meta.ObjectMeta {
 	object := d.engine.metadata("dns", zone.ID+"/"+suffix)
+	if zone.slotName != "" {
+		object.Name = zone.slotName
+	}
 	for key, value := range d.zoneLabels(zone) {
 		object.Labels[key] = value
 	}
@@ -49,6 +52,14 @@ func (d *KubeDNS) objectMeta(zone DNSZone, suffix string) meta.ObjectMeta {
 }
 
 func (d *KubeDNS) Ensure(ctx context.Context, zone DNSZone) (string, error) {
+	if d.engine.cfg.ReservedSlots > 0 {
+		name, _, err := d.engine.resolveSlot(ctx, "dns", zone.ID)
+		if err != nil {
+			return "", err
+		}
+
+		zone.slotName = name
+	}
 	if len(zone.NetworkIDs) == 0 || zone.ID == "" {
 		return "", fail(400, "a DNS zone requires at least one network")
 	}
@@ -367,6 +378,14 @@ func (d *KubeDNS) waitReady(ctx context.Context, zone DNSZone) error {
 }
 
 func (d *KubeDNS) Sync(ctx context.Context, zone DNSZone, entries []DNSEntry) error {
+	if d.engine.cfg.ReservedSlots > 0 {
+		name, _, err := d.engine.resolveSlot(ctx, "dns", zone.ID)
+		if err != nil {
+			return err
+		}
+
+		zone.slotName = name
+	}
 	config, err := d.ensureConfigMap(ctx, zone, entries)
 	if err != nil {
 		return err
@@ -403,6 +422,16 @@ func (d *KubeDNS) Sync(ctx context.Context, zone DNSZone, entries []DNSEntry) er
 }
 
 func (d *KubeDNS) Remove(ctx context.Context, zone DNSZone) error {
+	if d.engine.cfg.ReservedSlots > 0 {
+		name, exists, err := d.engine.resolveSlot(ctx, "dns", zone.ID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return nil
+		}
+		zone.slotName = name
+	}
 	for _, suffix := range []string{"deployment", "service", "policy", "config"} {
 		if err := d.deleteOwned(ctx, suffix, d.objectMeta(zone, suffix).Name, zone); err != nil {
 			return err
